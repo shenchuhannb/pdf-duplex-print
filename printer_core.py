@@ -88,14 +88,11 @@ DMPAPER_USER = 256
 
 # 打印质量（负值为 GDI 标准分辨率枚举）
 DMRES_DRAFT = -1
-DMRES_MEDIUM = -3
 DMRES_HIGH = -4
 
 # DeviceCapabilities 能力编号
 DC_BINS = 6
 DC_BINNAMES = 12
-DC_DUPLEX = 7
-DC_COLLATE = 22
 
 # 打印机状态位（用 getattr 兼容不同 pywin32 版本）
 _STATUS_BITS: Tuple[Tuple[str, str], ...] = (
@@ -371,16 +368,6 @@ def _blocking_label_from(
         if value and int(status) & value:
             return label
     return ""
-
-
-def _printer_blocking_state(status: int, attributes: int) -> str:
-    """返回阻止“按完成处理”的打印机状态中文标签；设备正常时返回空串。
-
-    该表较严格（含缺纸/纸张问题/缺墨粉），仅适用于“任务状态本身仍未确认”
-    的场景；任务已确认离开队列时请改用
-    _printer_blocking_state_after_disappearance。
-    """
-    return _blocking_label_from(_BLOCKING_PRINTER_STATUS, status, attributes)
 
 
 def _printer_blocking_state_after_disappearance(status: int, attributes: int) -> str:

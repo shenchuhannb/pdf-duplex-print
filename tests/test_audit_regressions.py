@@ -11,7 +11,6 @@ from PIL import Image
 import image_convert
 import printer_core
 import settings_store
-import ui_worker
 import word_convert
 from core_utils import PdfError, PrintError
 from pdf_layout import (
@@ -181,30 +180,6 @@ def test_job_status_combines_numeric_and_text_error():
     assert flags & printer_core.win32print.JOB_STATUS_ERROR
 
 
-def test_summary_counts_each_files_actual_copies(monkeypatch):
-    harness = ui_worker.WorkerMixin()
-    harness.root = None
-    harness._ui_call = lambda fn: fn()
-    messages = []
-    monkeypatch.setattr(ui_worker.messagebox, "showinfo",
-                        lambda title, message, **_kwargs: messages.append((title, message)))
-    prepared = [
-        {"sides": 2, "job": {"copies": 2}},
-        {"sides": 4, "job": {"copies": 3}},
-    ]
-    harness._show_summary(True, False, "", prepared)
-    assert "约 8 张纸" in messages[0][1]
-
-
-def test_uncertain_phase_stops_without_confirmation():
-    harness = ui_worker.WorkerMixin()
-    harness._post = lambda _item: None
-    harness._ui_call = lambda _fn: None
-    harness.current_job_id = 0
-    with pytest.raises(PrintError):
-        harness._confirm_uncertain_phase("阶段一", "队列未知")
-
-
 def test_word_failed_conversion_restores_previous_pdf(tmp_path, monkeypatch):
     src = tmp_path / "source.docx"
     src.write_bytes(b"docx")
@@ -250,23 +225,6 @@ def test_image_frame_limit_is_enforced(tmp_path, monkeypatch):
     monkeypatch.setattr(image_convert.Image, "open", lambda _path: fake)
     with pytest.raises(image_convert.ImageConvertError):
         image_convert.image_to_pdf(str(src), str(tmp_path / "out.pdf"))
-
-
-def test_batch_backs_uses_snapshot_copies_for_completion_modal():
-    harness = ui_worker.WorkerMixin()
-    harness._post = lambda _item: None
-    harness._print_phase = lambda *args, **kwargs: None
-    harness._ui_call = lambda _fn: "continue"
-    harness.stop_event = SimpleNamespace(is_set=lambda: False)
-    harness.pause_event = SimpleNamespace(is_set=lambda: False)
-    prepared = [
-        {"sides": 2, "path": "a.pdf", "job": {"iid": "a", "name": "a.pdf"}},
-        {"sides": 2, "path": "b.pdf", "job": {"iid": "b", "name": "b.pdf"}},
-    ]
-    snapshot = {"copies": 2, "collate": True, "reverse": False}
-    harness._print_batch_backs(snapshot, prepared, [(1, 2), (3, 4)], [4, 3, 2, 1],
-                               "merged.pdf", pause_between_files=True)
-    assert all(item["completed"] for item in prepared)
 
 
 def test_frozen_worker_command_is_selected_by_target_executable():

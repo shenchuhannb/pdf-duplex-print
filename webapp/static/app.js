@@ -107,9 +107,11 @@ window.__event = function (kind, payload) {
     case "file-update": {
       // 转换完成只替换记录对象：已选中的 iid 保持选中，正在预览的文件
       // 直接更新对象并按当前页码重绘，避免跳回第 1 面或丢失选中态。
+      // 后端记录已被移除时，迟到的 update 不得把文件重新插回列表（幽灵）；
+      // 转换完成早于 add_files 响应时，add 响应本身已携带最新状态。
       const idx = state.files.findIndex((x) => x.iid === payload.iid);
-      if (idx >= 0) state.files[idx] = payload;
-      else state.files.push(payload);
+      if (idx < 0) break;
+      state.files[idx] = payload;
       const isPreviewing = state.previewFile && state.previewFile.iid === payload.iid;
       if (isPreviewing) state.previewFile = payload;
       renderFiles();
@@ -505,8 +507,12 @@ async function saveFileOptions({ inherit = false, applyAll = false } = {}) {
     return;
   }
   replaceFiles(res.files);
-  state.advanced.per_file = !inherit;
-  state.settings.per_file = !inherit;
+  // 逐文件模式由后端返回：恢复单个文件只清该文件记录，不会关闭其它文件
+  // 仍在使用的逐文件设置，前端必须以服务端状态为准。
+  if (typeof res.per_file === "boolean") {
+    state.advanced.per_file = res.per_file;
+    state.settings.per_file = res.per_file;
+  }
   hideModal("modal-fileopt");
   // 立即按新范围重算：文件行显示的是 compute_plan 回传的 effective_range，
   // 否则保存后仍会看到上一次的“全部/奇数页”文案。
@@ -579,8 +585,11 @@ function collectOptions() {
   const view = document.querySelector('input[name="preview-view"]:checked').value;
   const mode = $("range-mode").value;
   const customMode = mode === "custom" || mode === "recent";
+  const printer = $("printer-select").value;
+  // 纸盒列表只在归属当前打印机时有效；快速切换时旧请求可能最后返回。
+  const paperSourcesMatch = state.advanced._paper_sources_printer === printer;
   return {
-    printer: $("printer-select").value,
+    printer,
     copies: parseInt($("copies").value || "1", 10),
     manual_duplex: duplex === "manual",
     print_flow: flow,
@@ -592,6 +601,12 @@ function collectOptions() {
     preview_view: view,
     current_page: parseInt($("preview-page").value || "1", 10),
     ...state.advanced,
+    // 归属不匹配时回退“自动选择”，绝不把旧打印机的 DEVMODE 代码提交给新打印机。
+    source_name: paperSourcesMatch ? state.advanced.source_name : "自动选择",
+    _paper_sources: paperSourcesMatch
+      ? state.advanced._paper_sources
+      : [["自动选择", 7]],
+    _paper_sources_printer: paperSourcesMatch ? printer : "",
   };
 }
 
@@ -799,9 +814,14 @@ async function loadPrinters() {
   updatePrinterStatus(sel.value);
 }
 
+let printerStatusSeq = 0;
+
 async function updatePrinterStatus(name) {
   const dot = $("printer-dot");
   const label = $("printer-name");
+  // 快速切换打印机时旧请求可能最后返回：序号 + 当前选择双重校验，
+  // 旧打印机的在线/脱机状态不能显示在新打印机旁。
+  const seq = ++printerStatusSeq;
   $("printer-select").title = name || "";
   if (!name) {
     dot.className = "dot bad";
@@ -812,6 +832,7 @@ async function updatePrinterStatus(name) {
   dot.className = "dot pending";
   label.textContent = "检测打印机…";
   const res = await api().printer_status(name);
+  if (seq !== printerStatusSeq || $("printer-select").value !== name) return;
   if (res.ok && res.ready) {
     dot.className = "dot ok";
     label.textContent = name;
@@ -827,14 +848,25 @@ async function updatePrinterStatus(name) {
   label.title = label.textContent;
 }
 
+let paperSourcesSeq = 0;
+
 async function loadPaperSources() {
   const printer = $("printer-select").value;
   if (!printer) return;
+  const seq = ++paperSourcesSeq;
   const res = await api().paper_sources(printer);
-  if (res.ok && res.sources.length) {
-    state.advanced._paper_sources = res.sources;
-    if ($("modal-advanced").style.display !== "none") buildAdvancedForm();
+  // 快速切换打印机时旧请求可能最后返回：只接受“最后一次请求且仍指向同一
+  // 打印机”的结果，避免旧打印机的纸盒名称/DEVMODE 代码覆盖当前打印机。
+  if (seq !== paperSourcesSeq || $("printer-select").value !== printer) return;
+  if (!res || !res.ok) return;
+  const sources = res.sources.length ? res.sources : [["自动选择", 7]];
+  state.advanced._paper_sources = sources;
+  state.advanced._paper_sources_printer = printer;
+  // 当前纸盒不属于新打印机时回到“自动选择”，避免名称与代码错配。
+  if (!sources.some((x) => x[0] === state.advanced.source_name)) {
+    state.advanced.source_name = "自动选择";
   }
+  if ($("modal-advanced").style.display !== "none") buildAdvancedForm();
 }
 
 /* ================= 打印 ================= */
@@ -858,12 +890,22 @@ async function startPrint() {
 }
 
 async function pauseToggle() {
-  const res = await api().pause_toggle();
-  if (res.ok) {
-    state.paused = res.paused;
-    $("btn-pause").textContent = state.paused ? "继续" : "暂停";
-    setStatus(state.paused ? "已暂停" : "打印中", "", state.paused ? "" : "running");
+  let res = null;
+  try {
+    res = await api().pause_toggle();
+  } catch (err) {
+    window.__pushLog(now(), `无法切换暂停状态：${errorText(err, "请稍后重试。")}`, true);
+    return;
   }
+  if (!res || !res.ok) {
+    // 队列控制失败时保持原状态，不能显示已暂停/已继续误导出纸。
+    window.__pushLog(now(),
+      `无法切换暂停状态：${errorText(res && res.message, "请稍后重试。")}`, true);
+    return;
+  }
+  state.paused = res.paused;
+  $("btn-pause").textContent = state.paused ? "继续" : "暂停";
+  setStatus(state.paused ? "已暂停" : "打印中", "", state.paused ? "" : "running");
 }
 
 async function cancelPrint() {
@@ -890,7 +932,8 @@ state.advanced = {
   color_mode: "color", print_quality: "normal", dpi: 300, ink_saver: false,
   wait_mode: "queue", delay: 15, source_name: "自动选择", collate: "collate",
   reverse: false, per_file: false, copy_exec_on: false,
-  keep_output: false, auto_open: false, output_dir: "", _paper_sources: [["自动选择", 7]],
+  keep_output: false, auto_open: false, output_dir: "",
+  _paper_sources: [["自动选择", 7]], _paper_sources_printer: "",
 };
 let advancedDraft = null;
 
@@ -1023,6 +1066,7 @@ window.resetAdvanced = function (_acrobat = false) {
     source_name: "自动选择", collate: "collate", reverse: false, per_file: false,
     copy_exec_on: false, keep_output: false, auto_open: false, output_dir: "",
     _paper_sources: state.advanced._paper_sources,
+    _paper_sources_printer: state.advanced._paper_sources_printer,
   };
   buildAdvancedForm();
 };
@@ -1318,7 +1362,10 @@ onBridgeReady(async () => {
         `无法恢复全局范围：${errorText(res && res.message, "请稍后重试。")}`, true);
       return;
     }
-    state.advanced.per_file = false;
+    if (typeof res.per_file === "boolean") {
+      state.advanced.per_file = res.per_file;
+      state.settings.per_file = res.per_file;
+    }
     replaceFiles(res.files);
     refreshMetrics();
     persistSettings();

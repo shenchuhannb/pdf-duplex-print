@@ -4,6 +4,17 @@
 
 ### 界面
 
+- 修复 WebView“恢复全局范围”误关逐文件模式：恢复单个文件只清除该文件的 `range_text/copies`，不再把全局 `per_file` 置否；后端回传真实 `per_file`，前端据此刷新，避免其它文件仍保存的自定义范围在预览/打印页集中被忽略。
+- 修复转换临时目录创建失败时的死状态：`create_temp_dir()` 纳入 `try/finally`，失败会将该文件标记为“失败”并清理转换跟踪，不再永久停在“转换中”阻止后续打印。
+- 修复设置持久化失败后内存与界面不一致：`set_files_options`、`save_settings`、`restore_defaults`、`clear_recent` 在写盘失败时回滚内存修改（含 `per_file` 与范围/份数），接口报错后计划与打印不再使用未生效的新值。
+- 修复暂停/继续误报成功：`set_job_paused()` 返回 `False` 或抛异常时接口返回错误并保持原暂停状态，前端记录失败日志且不切换按钮/状态，避免队列仍在出纸却显示“已暂停”。
+- 修复打印机纸盒列表竞态：`loadPaperSources` 只接受最后一次且仍指向当前打印机的响应，并记录列表归属；`collectOptions` 与后端 `_layout_options` 校验归属，归属不符时回退“自动选择”，避免快速切换后旧设备的同名纸盒 DEVMODE 代码被提交给新打印机。
+- 修复并发导入绕过去重：`add_files` 的去重检查与插入在同一文件表锁内完成，两个并发导入同一 PDF 的调用只会保留一条记录。
+- 修复转换完成与移除竞态：转换写回与 `remove_files`/`clear_files` 互斥，记录已移除时不再写回或投递 `file-update`，并由转换线程兜底清理临时目录；前端不再为未知 iid 的迟到事件重新插入记录（幽灵文件）。
+- 修复打印机状态徽标旧结果：`updatePrinterStatus` 增加请求序号与当前选择校验，快速切换时旧打印机的在线/脱机结果不再显示在新打印机旁。
+- 统一发行版与源码运行版界面：`pdf_duplex_print.py` 统一进入 WebView2，移除 `--ui tk` 及整套 Tk 界面死代码；打包脚本补充 `webapp/static` 资源与 pywebview 收集，冻结自检改为校验 WebView 入口的依赖、静态资源、图标与 AUMID。
+- 清理旧 Tk 界面死代码与历史残留：删除 `theme.py`、`ui_helpers/ui_files/ui_log/ui_main/ui_preview/ui_settings/ui_worker.py`、`win32_flicker.py` 及其对应的 Tk 测试/截图工具；移除 `tkinterdnd2` 依赖、`docs/audit_evidence` 下的探针脚本与旧 Tk 界面截图。仓库现仅保留 WebView2 界面一套实现（`webapp/` 只依赖业务核心模块，不依赖 Tk）。
+
 - 修复 WebView 启动前访问 DOM 导致固定等待 20 秒的问题，首屏可交互时间由约 21.7 秒降至约 1.5 秒；关闭窗口时同步停止拖放轮询与工作线程，避免 Python 进程残留。
 - 修复真实文件拖放：改用 `postMessageWithAdditionalObjects` 显式传递 `dataTransfer.files`，不再只发送没有文件对象的 `postMessage`；已用资源管理器到应用列表的真实鼠标拖放验证。
 - 最近文件改为可选择的持久化列表，启动加载、添加后保存并同步刷新，清空待打印列表后仍可重新添加。

@@ -80,7 +80,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-"%PY%" -c "import fitz, win32, PIL, tkinterdnd2, webview, bottle" >nul 2>&1
+"%PY%" -c "import fitz, win32, PIL, webview, bottle" >nul 2>&1
 if errorlevel 1 (
     echo [INFO] Installing missing project dependencies...
     "%PY%" -m pip --version >nul 2>&1

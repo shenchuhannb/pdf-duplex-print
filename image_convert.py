@@ -36,10 +36,6 @@ def is_image_path(path: str) -> bool:
     return str(path).strip().lower().endswith(IMAGE_EXTENSIONS)
 
 
-def supported_extensions_text() -> str:
-    return "JPG/JPEG、PNG、BMP、GIF、TIF/TIFF、WEBP"
-
-
 def _flatten(image: Image.Image) -> Image.Image:
     """统一成 RGB：透明背景合成白底，避免打印出黑底。"""
     if image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info):

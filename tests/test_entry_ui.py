@@ -1,0 +1,36 @@
+# -*- coding: utf-8 -*-
+"""启动入口与打包脚本：源码运行与发行版必须进入同一 WebView2 界面。"""
+import os
+
+import pdf_duplex_print
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _read(*parts):
+    with open(os.path.join(ROOT, *parts), encoding="utf-8") as handle:
+        return handle.read()
+
+
+def test_entry_forwards_to_webview():
+    """统一入口必须转入 webapp.main（WebView2），不再提供 Tk 界面分支。"""
+    source = _read("pdf_duplex_print.py")
+    assert "from webapp import main as webapp_main" in source
+    assert "--ui" not in source
+    assert pdf_duplex_print._check_dependencies() in (True, False)
+
+
+def test_webview_entry_handles_word_worker_and_self_check():
+    """冻结 EXE 复用同一可执行文件跑 Word worker 与无窗口自检。"""
+    source = _read("webapp", "main.py")
+    assert '"--word-convert-worker"' in source
+    assert '"--self-check"' in source
+
+
+def test_build_script_bundles_webview_and_static_assets():
+    build = _read("tools", "build_exe.bat")
+    assert "--collect-all webview" in build
+    assert "webapp\\static;webapp\\static" in build
+    assert "pdf_duplex_print.py" in build
+    # 旧 Tk 界面已移除，打包不应再收集 tkinterdnd2。
+    assert "tkinterdnd2" not in build

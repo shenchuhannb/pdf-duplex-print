@@ -31,7 +31,10 @@ if errorlevel 1 (
 "%PY%" -m PyInstaller --noconfirm --clean --windowed ^
     --name "PDFDuplexPrint" --icon "app_icon.ico" ^
     --version-file "tools\version_info.txt" ^
-    --collect-all tkinterdnd2 --add-data "app_icon.ico;." ^
+    --collect-all webview ^
+    --hidden-import "webview.platforms.winforms" ^
+    --add-data "app_icon.ico;." ^
+    --add-data "webapp\static;webapp\static" ^
     pdf_duplex_print.py
 if errorlevel 1 (
     echo [ERROR] Build failed.

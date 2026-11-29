@@ -248,6 +248,9 @@ class AppBridge:
         self.current_job_id = 0
         # 打印任务占位锁：start_print 在锁内检查并立即置位，杜绝并发双启动。
         self._print_lock = threading.Lock()
+        # 文件表并发锁：add_files 的去重检查与插入、转换完成写回与事件、
+        # remove/clear 必须互斥，避免重复记录、幽灵更新与临时目录泄漏。
+        self._files_lock = threading.RLock()
         self._printing = False
         self._paused = False
         self._flip_event = threading.Event()
@@ -261,8 +264,6 @@ class AppBridge:
         self._iid = 0
         # 当前生效设置（来自 settings.json，前端修改后同步回写）
         self.vars: Dict[str, Any] = dict(settings_store.load_settings())
-        # 打印历史摘要
-        self.last_print_summary: Dict[str, Any] = {}
         # 转换进度跟踪（前端轮询）
         self._converting: Dict[str, Dict[str, Any]] = {}
         # 窗口关闭已确认后置位：禁止再从任意线程调用 evaluate_js。
@@ -1180,11 +1181,18 @@ class AppBridge:
         changes = dict(changes or {})
         if "delay" in changes and "delay_seconds" not in changes:
             changes["delay_seconds"] = changes.pop("delay")
+        previous = {key: (key in self.vars, self.vars.get(key)) for key in changes}
         self.vars.update(changes)
         try:
             settings_store.save_settings(self.vars)
             return _ok()
         except Exception as exc:
+            # 保存失败必须回滚内存，避免设置页报错但后续计划/打印已使用新值。
+            for key, (existed, old_value) in previous.items():
+                if existed:
+                    self.vars[key] = old_value
+                else:
+                    self.vars.pop(key, None)
             return _err(exc)
 
     def restore_defaults(self, acrobat: bool = False) -> Dict[str, Any]:
@@ -1192,6 +1200,7 @@ class AppBridge:
         recent = self.vars.get("recent_files") or []
         ranges = self.vars.get("recent_ranges") or []
         geometry = self.vars.get("window_geometry") or ""
+        previous = self.vars
         self.vars = settings_store.acrobat_defaults() if acrobat else settings_store.default_settings()
         self.vars["recent_files"] = recent
         self.vars["recent_ranges"] = ranges
@@ -1200,6 +1209,8 @@ class AppBridge:
             settings_store.save_settings(self.vars)
             return _ok(settings=self.vars)
         except Exception as exc:
+            # 保存失败保持原设置，不能让界面以为已恢复默认。
+            self.vars = previous
             return _err(exc)
 
     def choose_output_directory(self) -> Dict[str, Any]:
@@ -1214,10 +1225,13 @@ class AppBridge:
             return _err(exc)
 
     def clear_recent(self) -> Dict[str, Any]:
+        previous = list(self.vars.get("recent_files") or [])
         self.vars["recent_files"] = []
         try:
             settings_store.save_settings(self.vars)
         except Exception as exc:
+            # 保存失败恢复内存，前端未收到 recent-updated 时仍显示旧列表。
+            self.vars["recent_files"] = previous
             return _err(exc)
         self._post("recent-updated", [])
         return _ok()
@@ -1247,6 +1261,7 @@ class AppBridge:
         try:
             sources = get_printer_sources(printer)
             self.vars["_paper_sources"] = sources
+            self.vars["_paper_sources_printer"] = printer
             return _ok(sources=sources)
         except Exception as exc:
             return _ok(sources=[], error=str(exc))
@@ -1294,51 +1309,59 @@ class AppBridge:
             return _err(exc)
 
     def add_files(self, paths: List[str]) -> Dict[str, Any]:
-        added = []
-        ignored = 0
-        duplicates = 0
-        existing = {os.path.normcase(os.path.abspath(rec.get("source") or rec["path"]))
-                    for rec in self.files.values()}
-        for path in paths:
-            path = os.path.abspath(str(path).strip().strip('"'))
-            if not path or not os.path.isfile(path) or not _is_supported_source(path):
-                ignored += 1
-                continue
-            key = os.path.normcase(path)
-            if key in existing:
-                duplicates += 1
-                continue
-            if is_pdf_path(path):
-                try:
-                    pages = get_pdf_page_count(path)
-                except Exception as exc:
-                    self._log(
-                        f"无法读取 {os.path.basename(path)}：{_describe_error(exc, '文件可能损坏或被占用。')}", True)
+        # 去重检查与插入必须原子：并发导入同一文件时，后进入的调用必须
+        # 看到前一个调用已占位的记录，不能各自读空集合并建两条。
+        with self._files_lock:
+            added = []
+            ignored = 0
+            duplicates = 0
+            existing = {
+                os.path.normcase(os.path.abspath(rec.get("source") or rec["path"]))
+                for rec in self.files.values()
+            }
+            for path in paths:
+                path = os.path.abspath(str(path).strip().strip('"'))
+                if not path or not os.path.isfile(path) or not _is_supported_source(path):
                     ignored += 1
                     continue
-                self._iid += 1
-                iid = str(self._iid)
-                rec = {"path": path, "pages": pages, "status": "就绪", "kind": "pdf",
-                       "range_text": "", "copies": 1, "iid": iid}
-                self.files[iid] = rec
-                added.append(rec)
-            else:
-                self._iid += 1
-                iid = str(self._iid)
-                kind = "image" if is_image_path(path) else "office"
-                rec = {"path": path, "pages": 0, "status": "转换中", "kind": kind,
-                       "range_text": "", "copies": 1, "iid": iid, "source": path}
-                self.files[iid] = rec
-                self._converting[iid] = rec
-                self._executor.submit(self._convert_one, iid, path)
-                added.append(rec)
-            existing.add(key)
+                key = os.path.normcase(path)
+                if key in existing:
+                    duplicates += 1
+                    continue
+                if is_pdf_path(path):
+                    try:
+                        pages = get_pdf_page_count(path)
+                    except Exception as exc:
+                        self._log(
+                            f"无法读取 {os.path.basename(path)}：{_describe_error(exc, '文件可能损坏或被占用。')}", True)
+                        ignored += 1
+                        continue
+                    self._iid += 1
+                    iid = str(self._iid)
+                    rec = {"path": path, "pages": pages, "status": "就绪", "kind": "pdf",
+                           "range_text": "", "copies": 1, "iid": iid}
+                    self.files[iid] = rec
+                    added.append(rec)
+                else:
+                    self._iid += 1
+                    iid = str(self._iid)
+                    kind = "image" if is_image_path(path) else "office"
+                    rec = {"path": path, "pages": 0, "status": "转换中", "kind": kind,
+                           "range_text": "", "copies": 1, "iid": iid, "source": path}
+                    self.files[iid] = rec
+                    self._converting[iid] = rec
+                    self._executor.submit(self._convert_one, iid, path)
+                    added.append(rec)
+                existing.add(key)
+            total = len(self.files)
+        # 日志与 _post 必须在锁外：evaluate_js 可能等待 GUI 线程，而 GUI
+        # 线程可能正在 remove/clear 中等待同一把文件锁。
         if added:
-            self._log(f"已添加 {len(added)} 个文件，当前共 {len(self.files)} 个待打印。")
+            self._log(f"已添加 {len(added)} 个文件，当前共 {total} 个待打印。")
             self._add_recent_files([r.get("source") or r["path"] for r in added])
         if ignored:
             self._log(f"已忽略 {ignored} 个不存在或不受支持的文件。", True)
-        return _ok(added=added, total=len(self.files), ignored=ignored,
+        return _ok(added=added, total=total, ignored=ignored,
                    duplicates=duplicates)
 
     def _convert_one(self, iid: str, path: str) -> None:
@@ -1348,39 +1371,69 @@ class AppBridge:
         if rec is None:
             self._converting.pop(iid, None)
             return
-        temp_dir = create_temp_dir()
-        out = os.path.join(temp_dir, os.path.splitext(name)[0] + ".pdf")
+        # create_temp_dir 也可能失败（磁盘满/权限/临时目录不可写）：必须放在
+        # try 内，否则 finally 不执行，记录会永久停在“转换中”并阻止后续打印。
+        temp_dir = ""
         try:
+            temp_dir = create_temp_dir()
+            out = os.path.join(temp_dir, os.path.splitext(name)[0] + ".pdf")
             if is_image_path(path):
                 info = image_to_pdf(path, out)
             else:
                 info = convert_file(path, out)
             # 转换后的 PDF 必须在预览/打印期间持续存在，不能离开函数就删除。
-            rec = self.files.get(iid)
-            if rec is None:
-                shutil.rmtree(temp_dir, ignore_errors=True)
-                return
-            rec["pages"] = int(info.get("pages") or get_pdf_page_count(out))
-            rec["path"] = out
-            rec["status"] = "就绪"
-            rec["temp_dir"] = temp_dir
+            # 写回记录与移除操作必须互斥：文件可能已被用户移除，此时不能再
+            # 写字段或投递更新事件，临时目录由 finally 统一清理。
+            # 页数统计可能很慢（大文件解析），必须在文件锁之外完成；否则会
+            # 长时间占用 _files_lock，阻塞 remove_files/clear_files，并把“移除
+            # 发生在写回前”的确定性检查退化为锁抢占顺序竞态（偶尔仍投递幽灵
+            # file-update）。锁内只做原子赋值。
+            pages = int(info.get("pages") or get_pdf_page_count(out))
+            with self._files_lock:
+                if self.files.get(iid) is not rec:
+                    return
+                rec["pages"] = pages
+                rec["path"] = out
+                rec["status"] = "就绪"
+                rec["temp_dir"] = temp_dir
             self._log(f"转换完成：{name}（{rec['pages']} 页）")
         except (WordConvertError, ImageConvertError, BatchCancelled) as exc:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-            rec["status"] = "失败"
-            rec["error"] = _describe_error(exc, "请检查文件是否损坏或受密码保护。")
-            self._log(f"文件转换失败 {name}：{rec['error']}", True)
+            error = _describe_error(exc, "请检查文件是否损坏或受密码保护。")
+            with self._files_lock:
+                if self.files.get(iid) is rec:
+                    rec["status"] = "失败"
+                    rec["error"] = error
+            if temp_dir:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+            self._log(f"文件转换失败 {name}：{error}", True)
         except Exception as exc:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-            rec["status"] = "失败"
-            rec["error"] = _describe_error(exc, "请检查文件是否损坏或受密码保护。")
-            self._log(f"文件转换失败 {name}：{rec['error']}", True)
+            error = _describe_error(exc, "请检查文件是否损坏或受密码保护。")
+            with self._files_lock:
+                if self.files.get(iid) is rec:
+                    rec["status"] = "失败"
+                    rec["error"] = error
+            if temp_dir:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+            self._log(f"文件转换失败 {name}：{error}", True)
             # 详细堆栈只写日志文件，界面不再展示 Python 调用栈。
             get_logger().exception("文件转换异常：%s", name)
         finally:
-            self._converting.pop(iid, None)
-            if iid in self.files:
-                self._post("file-update", dict(rec))
+            payload = None
+            orphan_temp = ""
+            with self._files_lock:
+                self._converting.pop(iid, None)
+                if self.files.get(iid) is rec:
+                    payload = dict(rec)
+                elif temp_dir:
+                    # 记录已被移除：清理本次转换独占的临时目录。remove_files
+                    # 可能早于 rec["temp_dir"] 赋值，不能只依赖它清理。
+                    orphan_temp = temp_dir
+            # evaluate_js 可能等待 GUI 线程，绝不能在文件锁内投递事件，
+            # 否则会与正在等待该锁的 remove/clear 互锁。
+            if payload is not None:
+                self._post("file-update", payload)
+            elif orphan_temp:
+                shutil.rmtree(orphan_temp, ignore_errors=True)
 
     def _add_recent_files(self, paths: List[str]) -> None:
         files = list(self.vars.get("recent_files") or [])
@@ -1412,17 +1465,20 @@ class AppBridge:
             shutil.rmtree(temp_dir, ignore_errors=True)
 
     def remove_files(self, iids: List[str]) -> Dict[str, Any]:
-        for iid in iids:
-            rec = self.files.pop(iid, None)
-            if rec is not None:
-                self._release_conversion_temp(rec)
+        with self._files_lock:
+            for iid in iids:
+                rec = self.files.pop(iid, None)
+                if rec is not None:
+                    self._release_conversion_temp(rec)
+            total = len(self.files)
         self._log("待打印列表已更新。")
-        return _ok(total=len(self.files))
+        return _ok(total=total)
 
     def clear_files(self) -> Dict[str, Any]:
-        for rec in self.files.values():
-            self._release_conversion_temp(rec)
-        self.files.clear()
+        with self._files_lock:
+            for rec in self.files.values():
+                self._release_conversion_temp(rec)
+            self.files.clear()
         self._log("待打印列表已清空。")
         return _ok()
 
@@ -1556,17 +1612,46 @@ class AppBridge:
             records = [self.files[iid] for iid in targets if iid in self.files]
             if not inherit:
                 self._check_range_for_records(records, range_text)
+            # 先快照再改内存：save_settings 失败时回滚，避免“接口报错、内存已改”
+            # 让后续计划/打印继续使用前端从未生效的新值。
+            before = [
+                (rec, rec.get("range_text"), rec.get("copies"),
+                 "range_error" in rec, rec.get("range_error"))
+                for rec in records
+            ]
+            had_per_file = "per_file" in self.vars
+            per_file_before = self.vars.get("per_file")
             for rec in records:
                 rec["range_text"] = "" if inherit else (range_text or "")
                 rec["copies"] = None if inherit else copies
                 # 范围已重新落定：旧的失败标记立即失效，等 compute_plan 重新判定。
                 rec.pop("range_error", None)
-            self.vars["per_file"] = not inherit
-            settings_store.save_settings(self.vars)
+            # 设置文件级范围/份数时自动开启逐文件模式；恢复单个文件只清该文件
+            # 的记录，绝不能关闭逐文件模式——其它文件可能仍在用各自的范围，
+            # 关闭后 _record_pages 会忽略这些范围，打印页集与文件行不一致。
+            # Tk 端“恢复为全局范围”同样只清记录，模式由用户显式开关。
+            if not inherit:
+                self.vars["per_file"] = True
+            try:
+                settings_store.save_settings(self.vars)
+            except Exception:
+                for rec, old_range, old_copies, had_error, old_error in before:
+                    rec["range_text"] = old_range
+                    rec["copies"] = old_copies
+                    if had_error:
+                        rec["range_error"] = old_error
+                    else:
+                        rec.pop("range_error", None)
+                if had_per_file:
+                    self.vars["per_file"] = per_file_before
+                else:
+                    self.vars.pop("per_file", None)
+                raise
             if range_text and not inherit:
                 self._add_recent_range(range_text)
             self._post("files-replaced", list(self.files.values()))
-            return _ok(files=list(self.files.values()))
+            return _ok(files=list(self.files.values()),
+                       per_file=bool(self.vars.get("per_file", False)))
         except Exception as exc:
             return _err(exc)
 
@@ -1919,24 +2004,33 @@ class AppBridge:
     def pause_toggle(self) -> Dict[str, Any]:
         if not self._printing:
             return _err(RuntimeError("当前没有进行中的打印任务"))
+        job_id = self.current_job_id
         if self._paused:
-            if self.current_job_id > 0:
+            if job_id > 0:
                 try:
-                    set_job_paused(self._active_printer, self.current_job_id, False)
+                    resumed = set_job_paused(self._active_printer, job_id, False)
                 except Exception as exc:
                     return _err(exc)
+                if not resumed:
+                    # 队列仍在暂停时不能把界面切成“打印中”，否则会误导出纸状态。
+                    self._log("继续打印失败：无法恢复打印队列中的任务", True)
+                    return _err(RuntimeError("无法恢复打印队列中的任务，请检查打印机状态"))
             self.pause_event.clear()
             self._paused = False
             self._log("已继续打印")
         else:
+            if job_id > 0:
+                try:
+                    paused = set_job_paused(self._active_printer, job_id, True)
+                except Exception as exc:
+                    return _err(exc)
+                if not paused:
+                    # 作业已提交到队列后，应用事件无法阻止驱动继续出纸。
+                    self._log("暂停打印失败：无法暂停打印队列中的任务", True)
+                    return _err(RuntimeError("无法暂停打印队列中的任务，请稍后重试"))
             self.pause_event.set()
             self._paused = True
             self._log("已暂停打印（当前页完成后暂停）")
-            if self.current_job_id > 0:
-                try:
-                    set_job_paused(self._active_printer, self.current_job_id, True)
-                except Exception:
-                    pass
         return _ok(paused=self._paused)
 
     def cancel_print(self) -> Dict[str, Any]:
@@ -1970,14 +2064,29 @@ class AppBridge:
         if nup not in NUP_CHOICES:
             nup = 1
         booklet = bool(opts.get("booklet", False))
-        sources = opts.get("_paper_sources") or self.vars.get("_paper_sources") or [("自动选择", 7)]
+        printer = str(opts.get("printer") or self.vars.get("printer", ""))
+        # 纸盒列表必须属于当前打印机：前端快速切换时旧请求可能最后返回，
+        # 归属不匹配时退回“自动选择”，避免把旧设备的 DEVMODE 代码交给新设备。
+        list_printer = str(opts.get("_paper_sources_printer") or "")
+        if list_printer:
+            sources = opts.get("_paper_sources") if list_printer == printer else []
+        else:
+            # 旧调用方未携带归属：沿用原有信任行为。
+            sources = opts.get("_paper_sources") or []
+        if not sources:
+            stored_printer = str(self.vars.get("_paper_sources_printer") or "")
+            if stored_printer and stored_printer != printer:
+                sources = []
+            else:
+                sources = self.vars.get("_paper_sources") or []
+        if not sources:
+            sources = [("自动选择", 7)]
         source_code = 7
         for name, code in sources:
             if name == opts.get("source_name", ""):
                 source_code = code
                 break
         insets = None
-        printer = opts.get("printer") or self.vars.get("printer", "")
         if printer:
             try:
                 insets = get_printable_insets_pt(printer)

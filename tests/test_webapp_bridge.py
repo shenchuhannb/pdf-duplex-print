@@ -1408,6 +1408,14 @@ def test_fileopt_save_resolves_scope_on_the_spot():
                   script.index("async function applyFileOpt")]
     assert 'const iids = applyAll ? state.files.map((f) => f.iid) : fileoptScopeIids();' in save
     assert "await api().set_files_options(iids, range, copies, inherit, false)" in save
+    # 逐文件模式以后端返回的 per_file 为准：恢复单个文件不得关闭其它文件
+    # 仍在使用的逐文件设置。
+    assert "state.advanced.per_file = !inherit;" not in save
+    assert "state.advanced.per_file = res.per_file;" in save
+    restore = script[script.index('$("btn-file-restore").onclick'):
+                     script.index('$("btn-file-apply-all").onclick')]
+    assert "state.advanced.per_file = false;" not in restore
+    assert "state.advanced.per_file = res.per_file;" in restore
 
     # 行双击/右键、选中条范围/份数固定当前文件；“应用到全部”预选全部。
     assert 'openFileOpt(f.iid, "range", "current");' in script
@@ -1601,3 +1609,144 @@ def test_confirm_uncertain_phase_logs_reason_before_modal(bridge, monkeypatch):
     assert "连续读取队列失败" in events[0][1]
     assert events[0][2] is True
     assert events[1][0] == "post" and events[1][1] == "phase-confirm"
+
+
+def test_create_temp_dir_failure_marks_conversion_failed(bridge, tmp_path, monkeypatch):
+    """create_temp_dir 失败也必须走 finally：记录转失败，不能停在“转换中”。"""
+    from webapp import bridge as bridge_module
+
+    rec = {
+        "iid": "x", "name": "a.docx", "source": str(tmp_path / "a.docx"),
+        "path": str(tmp_path / "a.docx"), "status": "转换中", "pages": 0,
+        "range_text": "", "copies": 1,
+    }
+    bridge.files["x"] = rec
+    bridge._converting["x"] = {"name": "a.docx"}
+
+    def fail():
+        raise OSError("临时目录不可写")
+
+    monkeypatch.setattr(bridge_module, "create_temp_dir", fail)
+    bridge._convert_one("x", rec["path"])
+
+    assert rec["status"] == "失败"
+    assert "临时目录不可写" in rec["error"]
+    assert "x" not in bridge._converting
+    assert not [r for r in bridge.files.values() if r["status"] == "转换中"]
+
+
+def test_paper_source_loading_guards_against_stale_printer():
+    """快速切换打印机时，旧纸盒响应不得覆盖当前打印机（含 DEVMODE 代码）。"""
+    script, _html = frontend_sources()
+    loader = script[script.index("async function loadPaperSources"):
+                    script.index("async function startPrint")]
+    assert "let paperSourcesSeq = 0;" in script
+    assert "const seq = ++paperSourcesSeq;" in loader
+    assert "seq !== paperSourcesSeq" in loader
+    assert '$("printer-select").value !== printer' in loader
+    assert "state.advanced._paper_sources_printer = printer;" in loader
+
+    collect = script[script.index("function collectOptions"):
+                    script.index("function applySettingsToUI")]
+    assert "paperSourcesMatch" in collect
+    assert 'source_name: paperSourcesMatch ? state.advanced.source_name : "自动选择"' in collect
+    assert '_paper_sources_printer: paperSourcesMatch ? printer : ""' in collect
+
+
+def test_add_files_dedupes_concurrent_same_path(bridge, tmp_path, monkeypatch):
+    """并发 add_files 的去重检查与插入必须原子，不能各建一条记录。"""
+    from webapp import bridge as bridge_module
+
+    path = tmp_path / "same.pdf"
+    make_pdf(path)
+    barrier = threading.Barrier(2)
+
+    def slow_count(_path):
+        try:
+            barrier.wait(timeout=0.6)
+        except threading.BrokenBarrierError:
+            pass
+        return 1
+
+    monkeypatch.setattr(bridge_module, "get_pdf_page_count", slow_count)
+    results = []
+
+    def worker():
+        results.append(bridge.add_files([str(path)]))
+
+    first = threading.Thread(target=worker)
+    first.start()
+    second = threading.Thread(target=worker)
+    second.start()
+    first.join(3)
+    second.join(3)
+
+    assert len(bridge.files) == 1
+    assert sum(len(r["added"]) for r in results) == 1
+    assert bridge._iid == 1
+
+
+def test_removal_during_conversion_cleans_temp_and_skips_update(bridge, tmp_path, monkeypatch):
+    """移除发生在转换写回前：不得写回/投递更新，且临时目录必须清理。"""
+    from webapp import bridge as bridge_module
+
+    src = tmp_path / "a.docx"
+    src.write_text("x", encoding="utf-8")
+    temp_dir = tmp_path / "conv-temp"
+    rec = {
+        "iid": "x", "name": "a.docx", "source": str(src), "path": str(src),
+        "status": "转换中", "pages": 0, "range_text": "", "copies": 1,
+    }
+    bridge.files["x"] = rec
+    bridge._converting["x"] = rec
+    started = threading.Event()
+    release = threading.Event()
+    events = []
+
+    monkeypatch.setattr(
+        bridge_module, "create_temp_dir",
+        lambda: (temp_dir.mkdir(), str(temp_dir))[1])
+
+    def fake_convert(_src, dst):
+        Path(dst).write_bytes(b"%PDF-1.4")
+        return {"pages": 0}
+
+    def slow_count(_path):
+        started.set()
+        release.wait(2)
+        return 1
+
+    monkeypatch.setattr(bridge_module, "convert_file", fake_convert)
+    monkeypatch.setattr(bridge_module, "get_pdf_page_count", slow_count)
+    monkeypatch.setattr(
+        bridge, "_post",
+        lambda kind, payload: events.append((kind, payload)) if kind == "file-update" else None)
+
+    worker = threading.Thread(target=bridge._convert_one, args=("x", str(src)))
+    worker.start()
+    assert started.wait(2)
+    bridge.remove_files(["x"])
+    release.set()
+    worker.join(3)
+
+    assert "x" not in bridge.files
+    assert not [e for e in events if e[0] == "file-update"]
+    assert not temp_dir.exists()
+
+
+def test_file_update_does_not_reinsert_unknown_iid():
+    script, _html = frontend_sources()
+    block = script[script.index('case "file-update":'):
+                   script.index('case "files-added":')]
+    assert "else state.files.push(payload);" not in block
+    assert "if (idx < 0) break;" in block
+
+
+def test_printer_status_ignores_stale_response():
+    script, _html = frontend_sources()
+    assert "let printerStatusSeq = 0;" in script
+    fn = script[script.index("async function updatePrinterStatus"):
+                script.index("let paperSourcesSeq")]
+    assert "const seq = ++printerStatusSeq;" in fn
+    assert "seq !== printerStatusSeq" in fn
+    assert '$("printer-select").value !== name' in fn

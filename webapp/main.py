@@ -9,21 +9,30 @@ import os
 import sys
 import tempfile
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+def _bundle_root() -> str:
+    """源码根目录或 PyInstaller 解包根目录（onedir 的 _internal）。"""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return meipass
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+BUNDLE_ROOT = _bundle_root()
+sys.path.insert(0, BUNDLE_ROOT)
 
 import bottle
 import webview
 
 import window_geometry
-from app_identity import set_process_app_user_model_id
+from app_identity import get_process_app_user_model_id, set_process_app_user_model_id
 from log_setup import get_logger
 from webapp.bridge import AppBridge, WINDOW_DEFAULT_SIZE, WINDOW_MIN_SIZE
 
 MIN_SIZE = WINDOW_MIN_SIZE
 DEFAULT_SIZE = WINDOW_DEFAULT_SIZE
-WEBAPP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)))
+WEBAPP_DIR = os.path.join(BUNDLE_ROOT, "webapp")
 STATIC_DIR = os.path.join(WEBAPP_DIR, "static")
-APP_ICON = os.path.join(os.path.dirname(WEBAPP_DIR), "app_icon.ico")
+APP_ICON = os.path.join(BUNDLE_ROOT, "app_icon.ico")
 
 app = bottle.Bottle()
 
@@ -40,7 +49,7 @@ def assets(file):
 
 @app.route("/app-icon.ico")
 def app_icon():
-    return bottle.static_file("app_icon.ico", root=os.path.dirname(WEBAPP_DIR))
+    return bottle.static_file("app_icon.ico", root=BUNDLE_ROOT)
 
 
 def _init_dpi_awareness() -> None:
@@ -74,7 +83,66 @@ def _startup_geometry(saved: str):
         return None
 
 
-def main() -> int:
+def _self_check() -> int:
+    """无窗口自检：验证 WebView 运行所需依赖、打包资源与任务栏身份。
+
+    结果写入环境变量 PDF_DUPLEX_SELF_CHECK_FILE 指定的文件（可选），否则
+    打印到 stdout；首行 `ok=True/False` 供 tools/build_exe.bat 判定冻结包
+    是否完整（静态资源未打进 EXE 时这里会失败，而不是等到运行时 404）。
+    """
+    missing_deps = []
+    for module_name in ("webview", "bottle", "fitz", "win32print"):
+        try:
+            __import__(module_name)
+        except Exception:
+            missing_deps.append(module_name)
+    missing_static = [name for name in ("index.html", "app.js", "style.css")
+                      if not os.path.isfile(os.path.join(STATIC_DIR, name))]
+    icon_exists = os.path.isfile(APP_ICON)
+    aumid = ""
+    try:
+        set_process_app_user_model_id()
+        aumid = get_process_app_user_model_id()
+    except Exception:
+        get_logger().exception("自检设置 AppUserModelID 失败")
+    ok = (not missing_deps and not missing_static and icon_exists and bool(aumid))
+    lines = [
+        f"ok={ok}",
+        "ui=webview",
+        f"deps_missing={','.join(missing_deps) or '-'}",
+        f"static_missing={','.join(missing_static) or '-'}",
+        f"static_dir={STATIC_DIR}",
+        f"icon_exists={icon_exists}",
+        f"icon_size={os.path.getsize(APP_ICON) if icon_exists else 0}",
+        f"aumid={aumid}",
+        f"argv={' '.join(sys.argv[1:])}",
+        f"pid={os.getpid()}",
+    ]
+    target = os.environ.get("PDF_DUPLEX_SELF_CHECK_FILE", "")
+    if target:
+        try:
+            folder = os.path.dirname(os.path.abspath(target))
+            os.makedirs(folder, exist_ok=True)
+            fd, temp_target = tempfile.mkstemp(prefix="self_check_", dir=folder)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write("\n".join(lines) + "\n")
+            os.replace(temp_target, target)
+        except OSError:
+            get_logger().exception("自检结果写入失败：%s", target)
+    else:
+        print("\n".join(lines), flush=True)
+    return 0 if ok else 1
+
+
+def main(argv=None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    # 冻结 EXE 的 Word/WPS 转换子进程复用同一可执行文件（见 word_convert）。
+    if args and args[0] == "--word-convert-worker":
+        from word_convert import _main as word_convert_main
+        return word_convert_main(args[1:])
+    if "--self-check" in args:
+        return _self_check()
+
     # 必须在创建 WinForms/WebView2 窗口前设置，任务栏才不会并入 pythonw.exe。
     set_process_app_user_model_id()
     _init_dpi_awareness()

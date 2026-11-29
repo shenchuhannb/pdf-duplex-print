@@ -277,16 +277,22 @@ def test_start_print_guards_pause_cancel_and_confirm_events(bridge, tmp_path, mo
     assert submitted[0][0].__name__ == "_worker_entry"
     _ = rec
 
-    # 4) 暂停/继续：首次 set_job_paused 失败被吞掉，但状态仍要正确翻转。
+    # 4) 暂停/继续：队列控制失败必须返回错误并保持原状态，不能只翻转 UI。
     bridge.current_job_id = 7
     pause_calls = []
 
     def flaky_set_job_paused(*args):
         pause_calls.append(args)
         if len(pause_calls) == 1:
-            raise RuntimeError("spooler")
+            return False
+        return True
 
     monkeypatch.setattr("webapp.bridge.set_job_paused", flaky_set_job_paused)
+    failed = bridge.pause_toggle()
+    assert failed["ok"] is False
+    assert bridge._paused is False
+    assert bridge.pause_event.is_set() is False
+    # 队列控制成功后才进入暂停。
     assert bridge.pause_toggle()["paused"] is True
     assert bridge.pause_event.is_set() is True
     assert bridge.pause_toggle()["paused"] is False
@@ -643,6 +649,7 @@ def test_output_directory_recent_and_printer_api(bridge, tmp_path, monkeypatch):
     monkeypatch.setattr("webapp.bridge.get_printer_sources", lambda name: [("自动选择", 7)])
     assert bridge.paper_sources("P1")["sources"] == [("自动选择", 7)]
     assert bridge.vars["_paper_sources"] == [("自动选择", 7)]
+    assert bridge.vars["_paper_sources_printer"] == "P1"
 
     monkeypatch.setattr("webapp.bridge.get_printer_sources",
                         lambda name: (_ for _ in ()).throw(RuntimeError("no source")))
@@ -1158,3 +1165,131 @@ def test_compute_plan_all_ranges_invalid_returns_rows_for_frontend(bridge, tmp_p
     assert len(result["rows"]) == 1 and result["rows"][0]["iid"] == one["iid"]
     assert result["rows"][0]["range_error"]
     assert len(result["errors"]) == 1 and result["errors"][0]["name"] == "one.pdf"
+
+
+def test_restore_one_file_keeps_other_custom_scopes_active(bridge, tmp_path):
+    """恢复单个文件的全局范围后，其它文件的自定义范围必须继续生效。
+
+    旧实现把 ``per_file`` 置否，后续 _record_pages 会忽略其它文件仍保存的
+    范围，打印页集退化为全局范围，与文件行显示不一致。
+    """
+    first = add_pdf(bridge, tmp_path / "a.pdf", pages=6)
+    second = add_pdf(bridge, tmp_path / "b.pdf", pages=6)
+    assert bridge.set_files_options([first["iid"]], "1-2", 2)["ok"] is True
+    assert bridge.set_files_options([second["iid"]], "3-4", 3)["ok"] is True
+    assert bridge.vars["per_file"] is True
+
+    restored = bridge.set_files_options([first["iid"]], "", 1, inherit=True)
+    assert restored["ok"] is True
+    # 后端不再关闭逐文件模式，并把真实状态回传前端。
+    assert restored["per_file"] is True
+    assert bridge.vars["per_file"] is True
+    assert bridge.files[first["iid"]]["range_text"] == ""
+    assert bridge.files[first["iid"]]["copies"] is None
+    # 另一个文件的自定义范围与份数原样保留。
+    assert bridge.files[second["iid"]]["range_text"] == "3-4"
+    assert bridge.files[second["iid"]]["copies"] == 3
+
+    options = opts(per_file=True, print_flow="per_file", copies=1)
+    rows = {row["iid"]: row for row in bridge.compute_plan(options)["rows"]}
+    assert rows[first["iid"]]["effective_range"] == "全部"
+    assert rows[second["iid"]]["effective_range"] == "3-4"
+    assert rows[second["iid"]]["selected_pages"] == 2
+    assert rows[second["iid"]]["effective_copies"] == 3
+
+
+# ---------------------------------------- 保存失败 / 队列控制失败回滚
+def test_set_files_options_rolls_back_when_persist_fails(bridge, tmp_path, monkeypatch):
+    first = add_pdf(bridge, tmp_path / "a.pdf", pages=4)
+    second = add_pdf(bridge, tmp_path / "b.pdf", pages=4)
+    assert bridge.set_files_options([first["iid"]], "1-2", 2)["ok"] is True
+    per_file_before = bridge.vars["per_file"]
+
+    def fail(*_args, **_kwargs):
+        raise OSError("settings.json 只读")
+
+    monkeypatch.setattr(settings_store, "save_settings", fail)
+    result = bridge.set_files_options([second["iid"]], "2-3", 3)
+
+    assert result["ok"] is False
+    # 目标文件不得留下“接口报错但内存已改”的新值。
+    assert bridge.files[second["iid"]]["range_text"] == ""
+    assert bridge.files[second["iid"]]["copies"] == 1
+    assert bridge.files[first["iid"]]["range_text"] == "1-2"
+    assert bridge.files[first["iid"]]["copies"] == 2
+    assert bridge.vars["per_file"] is per_file_before
+
+
+def test_save_settings_and_restore_defaults_roll_back_on_persist_failure(bridge, monkeypatch):
+    bridge.vars["nup"] = 1
+    bridge.vars["copies"] = 7
+
+    def fail(*_args, **_kwargs):
+        raise OSError("settings.json 只读")
+
+    monkeypatch.setattr(settings_store, "save_settings", fail)
+    assert bridge.save_settings({"nup": 4, "delay": 9})["ok"] is False
+    assert bridge.vars["nup"] == 1
+    assert "delay_seconds" not in bridge.vars
+
+    assert bridge.restore_defaults()["ok"] is False
+    assert bridge.vars["copies"] == 7
+
+
+def test_clear_recent_rolls_back_on_persist_failure(bridge, monkeypatch):
+    bridge.vars["recent_files"] = ["a.pdf"]
+    monkeypatch.setattr(settings_store, "save_settings",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("磁盘只读")))
+    assert bridge.clear_recent()["ok"] is False
+    assert bridge.vars["recent_files"] == ["a.pdf"]
+
+
+def test_pause_toggle_keeps_state_when_queue_control_fails(bridge, monkeypatch):
+    bridge._printing = True
+    bridge.current_job_id = 9
+    bridge._paused = False
+    bridge._active_printer = "SIMULATED"
+
+    monkeypatch.setattr("webapp.bridge.set_job_paused", lambda *args: False)
+    paused = bridge.pause_toggle()
+    assert paused["ok"] is False and "无法暂停" in paused["message"]
+    assert bridge._paused is False and bridge.pause_event.is_set() is False
+
+    bridge._paused = True
+    bridge.pause_event.set()
+    resumed = bridge.pause_toggle()
+    assert resumed["ok"] is False and "无法恢复" in resumed["message"]
+    assert bridge._paused is True and bridge.pause_event.is_set() is True
+
+
+# ---------------------------------------- 纸盒列表归属（打印机竞态）
+def test_layout_source_code_requires_sources_owned_by_current_printer(bridge, monkeypatch):
+    """旧打印机的纸盒列表（同名 Tray 2）不得用于当前打印机。"""
+    monkeypatch.setattr("webapp.bridge.get_printable_insets_pt", lambda name: None)
+
+    def make_opts(**changes):
+        result = opts()
+        result["printer"] = "Printer B"
+        result.update(changes)
+        return result
+
+    foreign = make_opts(
+        source_name="Tray 2",
+        _paper_sources=[["自动选择", 7], ["Tray 2", 259]],
+        _paper_sources_printer="Printer A",
+    )
+    layout = bridge._layout_options(foreign)
+    assert layout.source_code == 7
+    assert layout.source_name == "Tray 2"
+
+    owned = dict(foreign, _paper_sources_printer="Printer B")
+    assert bridge._layout_options(owned).source_code == 259
+
+    # 后端 vars 兜底同样按归属过滤，不能被旧请求污染。
+    bridge.vars["_paper_sources"] = [["Tray 2", 259]]
+    bridge.vars["_paper_sources_printer"] = "Printer A"
+    fallback = make_opts(source_name="Tray 2")
+    assert bridge._layout_options(fallback).source_code == 7
+
+    bridge.vars["_paper_sources_printer"] = "Printer B"
+    assert bridge._layout_options(fallback).source_code == 259

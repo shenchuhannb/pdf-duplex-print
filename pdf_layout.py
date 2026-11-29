@@ -44,9 +44,6 @@ PAPER_CODES = {
 }
 
 NUP_CHOICES = (1, 2, 4, 6, 8, 9, 16)
-SCALE_MODES = ("fit", "shrink", "actual", "custom", "paper")
-ORIENTATIONS = ("auto", "portrait", "landscape")
-RANGE_MODES = ("all", "current", "custom", "odd", "even", "recent")
 
 
 # ----------------------------------------------------------------------------
@@ -800,30 +797,6 @@ class LayoutPlan:
     @property
     def output_count(self) -> int:
         return len(self.sides)
-
-    def side_label(self, side_no: int, abs_pages: Optional[List[int]] = None) -> str:
-        """输出面的可读标签，例如 "1、2（原3、4）" 或 "空白(补)"。"""
-        if side_no < 1 or side_no > len(self.sides):
-            return "—"
-        entries = self.sides[side_no - 1]
-        labels = []
-        for rel in entries:
-            if rel is None:
-                continue
-            if abs_pages and rel > len(abs_pages):
-                labels.append("空白(补)")
-            elif abs_pages:
-                labels.append(f"{rel}·原{abs_pages[rel - 1]}")
-            else:
-                labels.append(str(rel))
-        if not labels:
-            return "空白(补)"
-        return "、".join(labels)
-
-    def output_blank_text(self, side_no: int) -> bool:
-        """该输出面是否全部为空白槽位。"""
-        entries = self.sides[side_no - 1] if 1 <= side_no <= len(self.sides) else []
-        return all(rel is None for rel in entries)
 
 
 def build_layout_plan(

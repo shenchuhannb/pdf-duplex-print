@@ -31,7 +31,10 @@ try:
 except ImportError:  # pragma: no cover
     Image = None
 
-from core_utils import PrintError, PrinterOfflineError, PrintTimeoutError, CancelledByUser
+from core_utils import (
+    PrintError, PrinterOfflineError, PrintTimeoutError, PrintJobUnknownError,
+    CancelledByUser,
+)
 
 JOB_POLL_INTERVAL = 3.0              # 打印队列轮询间隔（秒；spooler 本地调用，不探测 USB 设备）
 PRINTER_STATUS_POLL_INTERVAL = 3.0   # 打印机状态检查间隔（秒；同为 spooler 本地调用，可安全高频）
@@ -85,14 +88,11 @@ DMPAPER_USER = 256
 
 # 打印质量（负值为 GDI 标准分辨率枚举）
 DMRES_DRAFT = -1
-DMRES_MEDIUM = -3
 DMRES_HIGH = -4
 
 # DeviceCapabilities 能力编号
 DC_BINS = 6
 DC_BINNAMES = 12
-DC_DUPLEX = 7
-DC_COLLATE = 22
 
 # 打印机状态位（用 getattr 兼容不同 pywin32 版本）
 _STATUS_BITS: Tuple[Tuple[str, str], ...] = (
@@ -114,6 +114,42 @@ _STATUS_BITS: Tuple[Tuple[str, str], ...] = (
     ("PRINTER_STATUS_INITIALIZING", "正在初始化"),
     ("PRINTER_STATUS_WARMING_UP", "预热中"),
     ("PRINTER_STATUS_POWER_SAVE", "省电模式"),
+)
+
+# 阻止“任务消失即视为完成”的打印机状态：设备本身报错时，队列里看不到任务
+# 不能证明已经正常出纸（可能已被驱动丢弃）。按状态位取中文标签，用于日志与报错。
+_BLOCKING_PRINTER_STATUS: Tuple[Tuple[str, str], ...] = (
+    ("PRINTER_STATUS_OFFLINE", "脱机"),
+    ("PRINTER_STATUS_ERROR", "错误"),
+    ("PRINTER_STATUS_PAPER_OUT", "缺纸"),
+    ("PRINTER_STATUS_PAPER_JAM", "卡纸"),
+    ("PRINTER_STATUS_PAPER_PROBLEM", "纸张问题"),
+    ("PRINTER_STATUS_NO_TONER", "缺墨粉"),
+    ("PRINTER_STATUS_DOOR_OPEN", "门未关"),
+    ("PRINTER_STATUS_USER_INTERVENTION", "需要人工处理"),
+    ("PRINTER_STATUS_OUTPUT_BIN_FULL", "出纸仓已满"),
+)
+
+# 任务“已确认离开队列”后的阻断状态：只保留设备真正故障的位。
+#   * 不含 PAPER_OUT / PAPER_PROBLEM / NO_TONER：HP P1007 等 host-based 驱动
+#     会把这些位当成全局粘滞状态（例如任务已正常出纸，status 仍为
+#     8208 = WAITING|PAPER_OUT），此时任务已被 spooler 判定完成并移出队列，
+#     再据此报错会让每个正/反面阶段都弹“打印状态确认”；
+#   * OFFLINE 仍保留：属性位/状态位均可能表示设备不可达，出队不代表出纸。
+_BLOCKING_AFTER_DISAPPEARANCE: Tuple[Tuple[str, str], ...] = (
+    ("PRINTER_STATUS_OFFLINE", "脱机"),
+    ("PRINTER_STATUS_ERROR", "错误"),
+    ("PRINTER_STATUS_PAPER_JAM", "卡纸"),
+    ("PRINTER_STATUS_DOOR_OPEN", "门未关"),
+    ("PRINTER_STATUS_USER_INTERVENTION", "需要人工处理"),
+    ("PRINTER_STATUS_OUTPUT_BIN_FULL", "出纸仓已满"),
+)
+
+# 任务已出队时可能残留的粘滞状态位：不阻断完成判定，只在日志里说明
+# “驱动未回传页数”的原因（缺纸/等待中）。位不存在时按 0 处理。
+_STICKY_STATUS_AFTER_DISAPPEARANCE: Tuple[Tuple[str, str], ...] = (
+    ("PRINTER_STATUS_PAPER_OUT", "缺纸"),
+    ("PRINTER_STATUS_WAITING", "等待中"),
 )
 
 
@@ -249,13 +285,11 @@ def _job_status_flags(job: dict) -> int:
     if win32print is None:
         return 0
     status = job.get("Status")
-    if isinstance(status, int):
-        return status
+    flags = status if isinstance(status, int) else 0
     text = f"{status or ''} {job.get('pStatus') or ''}".lower()
     # 单词按词匹配，避免厂商自定义状态文本的子串误判（如 "...error..." 类提示语）；
     # 双词短语仍按子串匹配（分词后无法直接比较）。
     words = set(re.findall(r"[a-z]+", text))
-    flags = 0
     mapping = (
         ("printing", win32print.JOB_STATUS_PRINTING),
         ("printed", win32print.JOB_STATUS_PRINTED),
@@ -272,6 +306,91 @@ def _job_status_flags(job: dict) -> int:
         if (" " in key and key in text) or (" " not in key and key in words):
             flags |= value
     return flags
+
+
+def enum_job_ids(printer_name: str) -> Optional[List[int]]:
+    """容错枚举打印机队列中的任务 ID。
+
+    HP P1007 等 host-based 驱动在任务刚打印完成时，GetJob 可能抛
+    “无效句柄（winerror 87）”，但队列快照仍可正常枚举。调用方据此区分
+    “任务已完成并从队列消失”与“队列真的读不到”。
+
+    任何异常（OpenPrinter/EnumJobs 不可用、权限不足等）都返回 None，
+    表示“无法判断”，调用方绝不能据此放行。
+    """
+    if win32print is None:
+        return None
+    handle = None
+    try:
+        handle = win32print.OpenPrinter(printer_name)
+        jobs = win32print.EnumJobs(handle, 0, -1, 1) or []
+        ids: List[int] = []
+        for job in jobs:
+            try:
+                ids.append(int(job.get("JobId") or job.get("JobID") or 0))
+            except (AttributeError, TypeError, ValueError):
+                continue
+        return ids
+    except Exception as exc:
+        _logger.warning("枚举打印队列失败：printer=%s error=%s", printer_name, exc)
+        return None
+    finally:
+        if handle is not None:
+            try:
+                win32print.ClosePrinter(handle)
+            except Exception:
+                pass
+
+
+def _read_printer_state(handle) -> Optional[Tuple[int, int]]:
+    """读取打印机（状态位, 属性位）；读取失败返回 None（按“无法判断”处理）。"""
+    try:
+        info = win32print.GetPrinter(handle, 2) or {}
+        return int(info.get("Status") or 0), int(info.get("Attributes") or 0)
+    except Exception as exc:
+        _logger.warning("读取打印机状态失败：%s", exc)
+        return None
+
+
+def _blocking_label_from(
+    table: Tuple[Tuple[str, str], ...], status: int, attributes: int,
+) -> str:
+    """按给定状态表返回首个命中项的中文标签；设备正常时返回空串。
+
+    脱机判定与 get_printer_status/check_printer_ready 保持一致：属性位与
+    状态位取并集（host-based USB 驱动关机时只置 WORK_OFFLINE 属性位）。
+    常量缺失（不同 pywin32 版本）时按 0 处理，不会误判。
+    """
+    if attributes & getattr(win32print, "PRINTER_ATTRIBUTE_WORK_OFFLINE", 0x80):
+        return "脱机"
+    for flag_name, label in table:
+        value = getattr(win32print, flag_name, 0)
+        if value and int(status) & value:
+            return label
+    return ""
+
+
+def _printer_blocking_state_after_disappearance(status: int, attributes: int) -> str:
+    """任务已确认离开队列后，仍应报错的打印机状态标签；否则返回空串。
+
+    只认真正故障（脱机/错误/卡纸/门未关/需人工/出纸仓满）。缺纸、纸张
+    问题、缺墨粉在 host-based 驱动上常是粘滞位，任务出队即视为完成，
+    逐条原因交给 _sticky_printer_status_labels 记录到日志。
+    """
+    return _blocking_label_from(_BLOCKING_AFTER_DISAPPEARANCE, status, attributes)
+
+
+def _sticky_printer_status_labels(status: int) -> List[str]:
+    """返回任务已出队时残留的粘滞状态标签（如 ["缺纸", "等待中"]）。
+
+    仅用于日志说明“驱动未回传页数”的原因，不参与完成/失败判定。
+    """
+    labels: List[str] = []
+    for flag_name, label in _STICKY_STATUS_AFTER_DISAPPEARANCE:
+        value = getattr(win32print, flag_name, 0)
+        if value and int(status) & value and label not in labels:
+            labels.append(label)
+    return labels
 
 
 def _fit_rect(src_w: int, src_h: int, dst_w: int, dst_h: int) -> Tuple[int, int, int, int]:
@@ -685,15 +804,23 @@ def wait_for_print_job(
 ) -> bool:
     """监听打印队列，直到本阶段任务完成。
 
-    完成判定（任一满足）：任务已从队列消失 / PRINTED / COMPLETE /
-    PagesPrinted >= TotalPages。
+    完成判定（任一满足）：PRINTED / COMPLETE / PagesPrinted >= TotalPages。
     脱机、缺纸、任务错误时抛出异常；用户中止返回 False。
-    队列监听超时由调用方降级为固定延时。
+
+    曾经观察到任务后，GetJob 连续读取失败（HP P1007 在任务完成后可能报
+    winerror 87 “无效句柄”）时，先用 EnumJobs 确认任务是否仍在队列中：
+      * 队列里已无此任务，且打印机未处于脱机/错误/卡纸/门未关等真正故障
+        → 按“已提交完成”返回 True，并记录“任务 #N 已从队列消失，按完成处理”；
+        缺纸/等待中等 host-based 驱动粘滞位不阻断完成判定，只在日志里说明
+        “驱动未回传页数”的原因（HP P1007 实测 status=8208 = WAITING|PAPER_OUT）；
+      * 任务仍在队列中、EnumJobs 不可用或打印机报错（真故障）
+        → 仍按 PrintJobUnknownError 交给用户裁决，绝不擅自判定成功。
+    超时同样只进入超时，不得自动判定出纸成功。
     """
     if win32print is None:
         raise PrintError("缺少 pywin32 库，请执行：pip install pywin32")
 
-    deadline = time.time() + JOB_TIMEOUT_SECONDS
+    deadline = time.monotonic() + JOB_TIMEOUT_SECONDS
     last_log = 0.0
     paused_hint_logged = False
     open_failures = 0
@@ -709,11 +836,10 @@ def wait_for_print_job(
             deadline += JOB_POLL_INTERVAL
             time.sleep(JOB_POLL_INTERVAL)
             continue
-        if time.time() > deadline:
+        if time.monotonic() > deadline:
             raise PrintTimeoutError(
                 "监听打印队列超时（任务可能卡在队列中）。"
-                "将改用固定延时兜底继续流程；若经常超时，请检查打印机是否缺纸、卡纸，"
-                "或直接在界面上改用「固定延时」模式。"
+                "请检查打印机、纸张和 Windows 队列；确认本阶段已完整出纸后才能继续。"
             )
 
         try:
@@ -730,7 +856,7 @@ def wait_for_print_job(
         open_failures = 0
 
         try:
-            now = time.time()
+            now = time.monotonic()
             if now - last_printer_status_check >= PRINTER_STATUS_POLL_INTERVAL:
                 printer_info = win32print.GetPrinter(handle, 2) or {}
                 printer_status = int(printer_info.get("Status") or 0)
@@ -754,25 +880,49 @@ def wait_for_print_job(
             try:
                 job = win32print.GetJob(handle, job_id, 2)
             except Exception as exc:
-                # 任务消失通常意味着已出纸完成；但瞬时的 RPC/权限故障（安全软件
-                # 拦截等）同样会让 GetJob 抛异常。连续多次失败才判定“任务已出队列”，
-                # 避免误判完成而提前提示翻面，导致整批正反错位。
+                # 任务消失可能是完成，也可能是删除、RPC 或权限故障；
+                # 必须先确认“任务是否真的已离开队列”，不能凭 GetJob 失败判定。
                 get_job_failures += 1
                 if get_job_failures >= 3:
-                    if job_observed:
-                        _logger.info(
-                            "打印任务已从队列消失：printer=%s job_id=%s failures=%d",
-                            printer_name, job_id, get_job_failures)
-                        return True
-                    if poll_delayed:
-                        # OpenPrinter 重试推迟了首次 GetJob，快速完成的打印机
-                        # （虚拟打印机/“直接打印到打印机”模式）可能已出队列，
-                        # 无法区分“完成”与“未入队”，按完成处理并留痕。
-                        _logger.warning(
-                            "首次观察任务前队列句柄打开曾失败，任务可能已快速完成："
-                            "printer=%s job_id=%s failures=%d",
-                            printer_name, job_id, get_job_failures)
-                        return True
+                    job_ids = enum_job_ids(printer_name) if job_observed else None
+                    if job_ids is not None and int(job_id) not in job_ids:
+                        # 任务已确认离开队列：用“真故障”表判定，缺纸等粘滞位不再阻断。
+                        state = _read_printer_state(handle)
+                        blocking = (
+                            _printer_blocking_state_after_disappearance(*state)
+                            if state else "")
+                        if state is not None and not blocking:
+                            sticky = _sticky_printer_status_labels(state[0])
+                            if log:
+                                if sticky:
+                                    log(
+                                        f"任务 #{job_id} 已从队列消失，按完成处理"
+                                        f"（打印机状态：{'/'.join(sticky)}，"
+                                        "驱动未回传页数）。")
+                                else:
+                                    log(f"任务 #{job_id} 已从队列消失，按完成处理。")
+                            _logger.info(
+                                "打印任务已从队列消失，按完成处理："
+                                "printer=%s job_id=%s status=%s sticky=%s",
+                                printer_name, job_id, state[0], "/".join(sticky) or "-")
+                            return True
+                        if blocking == "脱机":
+                            raise PrinterOfflineError(
+                                f"打印机「{printer_name}」已脱机，"
+                                f"无法确认打印任务 #{job_id} 是否完成。\n"
+                                "请检查电源与连接后重新打印。"
+                            ) from exc
+                        if blocking:
+                            raise PrintError(
+                                f"打印机「{printer_name}」当前{blocking}，"
+                                f"无法确认打印任务 #{job_id} 是否完成，"
+                                "请检查设备后重试。"
+                            ) from exc
+                    if job_observed or poll_delayed:
+                        raise PrintJobUnknownError(
+                            f"无法确认打印任务 #{job_id} 的状态：连续读取队列失败。"
+                            "请检查 Windows 打印队列和实际出纸，未确认前不会继续后续阶段。"
+                        ) from exc
                     _try_cancel_job(printer_name, job_id)
                     raise PrintError(
                         f"打印任务 #{job_id} 提交后未能在队列中观察到，"
@@ -792,7 +942,8 @@ def wait_for_print_job(
             if flags & getattr(win32print, "JOB_STATUS_OFFLINE", 0):
                 raise PrinterOfflineError(f"打印机「{printer_name}」脱机，请检查连接后重试。")
             if flags & (getattr(win32print, "JOB_STATUS_ERROR", 0)
-                        | getattr(win32print, "JOB_STATUS_PAPEROUT", 0)):
+                        | getattr(win32print, "JOB_STATUS_PAPEROUT", 0)
+                        | getattr(win32print, "JOB_STATUS_DELETED", 0)):
                 _try_cancel_job(printer_name, job_id)
                 raise PrintError("打印任务出错（可能缺纸、卡纸或打印机报错），请检查设备后重试。")
             if flags & (getattr(win32print, "JOB_STATUS_PRINTED", 0x80)
@@ -807,12 +958,15 @@ def wait_for_print_job(
             if total > 0 and printed >= total:
                 return True
 
-            now = time.time()
+            now = time.monotonic()
             if log and now - last_log >= 5.0:
                 last_log = now
                 log(f"正在打印：已出纸 {printed}/{total} 页…" if total > 0 else "正在打印…")
         finally:
-            win32print.ClosePrinter(handle)
+            try:
+                win32print.ClosePrinter(handle)
+            except Exception as exc:
+                _logger.warning("关闭打印队列句柄失败：%s", exc)
 
         time.sleep(JOB_POLL_INTERVAL)
 
@@ -895,45 +1049,55 @@ def devmode_field_updates(options: PrinterOptions) -> Dict[str, object]:
 
 
 def _create_printer_dc(printer_name: str, options: PrinterOptions):
-    """创建打印机设备上下文（HDC），并通过 DEVMODE 应用打印选项。
-
-    DEVMODE 获取/校验失败时退回驱动默认设置，不影响基本打印。
-    返回 (HDC, 需要保持引用的 DEVMODE 缓冲区)。
-    """
+    """创建 HDC，并确认驱动实际接受手动双面所需的关键 DEVMODE 字段。"""
     devmode_buffer = None
     devmode_ptr = None
     printer_handle = wintypes.HANDLE()
     opened = False
 
     try:
-        if _spool.OpenPrinterW(printer_name, ctypes.byref(printer_handle), None):
-            opened = True
-            size = _spool.DocumentPropertiesW(None, printer_handle, printer_name, None, None, 0)
-            if size > 0:
-                devmode_buffer = ctypes.create_string_buffer(size)
-                devmode_ptr = ctypes.cast(devmode_buffer, ctypes.POINTER(_DEVMODEW))
-                if _spool.DocumentPropertiesW(
-                    None, printer_handle, printer_name, devmode_ptr, None, DM_OUT_BUFFER
-                ) > 0:
-                    devmode = devmode_ptr.contents
-                    updates = devmode_field_updates(options)
-                    for name, value in updates.items():
-                        if name == "dmFields":
-                            continue
-                        setattr(devmode, name, value)
-                    devmode.dmFields |= int(updates["dmFields"])
-                    # 让驱动校验一次修改后的 DEVMODE（失败也不影响后续创建 DC）
-                    _spool.DocumentPropertiesW(
-                        None, printer_handle, printer_name,
-                        devmode_ptr, devmode_ptr, DM_IN_BUFFER | DM_OUT_BUFFER,
-                    )
-                else:
-                    devmode_ptr = None
-                    devmode_buffer = None
-    except Exception as exc:
-        _logger.warning("读取打印机 DEVMODE 失败，将使用驱动默认设置：%s", exc)
+        if not _spool.OpenPrinterW(printer_name, ctypes.byref(printer_handle), None):
+            raise PrintError(f"无法打开打印机以读取 DEVMODE：{printer_name}\n{_win_error_text()}")
+        opened = True
+        size = _spool.DocumentPropertiesW(None, printer_handle, printer_name, None, None, 0)
+        if size <= 0:
+            raise PrintError(f"无法读取打印机 DEVMODE 大小：{printer_name}\n{_win_error_text()}")
+        devmode_buffer = ctypes.create_string_buffer(size)
+        devmode_ptr = ctypes.cast(devmode_buffer, ctypes.POINTER(_DEVMODEW))
+        if _spool.DocumentPropertiesW(
+            None, printer_handle, printer_name, devmode_ptr, None, DM_OUT_BUFFER
+        ) <= 0:
+            raise PrintError(f"无法读取打印机 DEVMODE：{printer_name}\n{_win_error_text()}")
+        devmode = devmode_ptr.contents
+        updates = devmode_field_updates(options)
+        for name, value in updates.items():
+            if name != "dmFields":
+                setattr(devmode, name, value)
+        devmode.dmFields |= int(updates["dmFields"])
+        if _spool.DocumentPropertiesW(
+            None, printer_handle, printer_name,
+            devmode_ptr, devmode_ptr, DM_IN_BUFFER | DM_OUT_BUFFER,
+        ) <= 0:
+            raise PrintError(
+                "打印机驱动拒绝了单面、单份、单版等必要设置；"
+                "为避免错误出纸，已停止打印。"
+            )
+        actual = devmode_ptr.contents
+        for name in ("dmDuplex", "dmCopies", "dmNup", "dmPaperSize", "dmPaperWidth",
+                     "dmPaperLength", "dmOrientation", "dmColor", "dmDefaultSource",
+                     "dmPrintQuality"):
+            if name in updates and int(getattr(actual, name)) != int(updates[name]):
+                raise PrintError(
+                    f"打印机驱动未接受必要字段 {name}；为避免错误出纸，已停止打印。"
+                )
+    except PrintError:
         devmode_ptr = None
         devmode_buffer = None
+        raise
+    except Exception as exc:
+        devmode_ptr = None
+        devmode_buffer = None
+        raise PrintError(f"配置打印机 DEVMODE 失败：{exc}") from exc
     finally:
         if opened:
             _spool.ClosePrinter(printer_handle)
@@ -986,6 +1150,7 @@ class GdiPrinter:
         stop_event: threading.Event,
         on_page: Optional[Callable[[int, int, int], None]] = None,
         pause_event: Optional[threading.Event] = None,
+        on_job_start: Optional[Callable[[int], None]] = None,
     ) -> int:
         """按 side_order 顺序打印 PDF 的页面（1 基），返回打印任务 ID。
 
@@ -1004,7 +1169,7 @@ class GdiPrinter:
             while True:
                 try:
                     return self._print_once(doc, side_order, job_name, stop_event,
-                                            on_page, pause_event)
+                                            on_page, pause_event, on_job_start)
                 except CancelledByUser:
                     raise
                 except PrintError:
@@ -1023,6 +1188,7 @@ class GdiPrinter:
         stop_event: threading.Event,
         on_page: Optional[Callable[[int, int, int], None]] = None,
         pause_event: Optional[threading.Event] = None,
+        on_job_start: Optional[Callable[[int], None]] = None,
     ) -> int:
         """单次打印尝试；失败时自行 AbortDoc / 取消残留任务后再抛出。"""
         hdc = None
@@ -1065,6 +1231,8 @@ class GdiPrinter:
             if job_id <= 0:
                 raise PrintError(f"创建打印任务失败：{_win_error_text()}")
             self.last_job_id = job_id
+            if on_job_start is not None:
+                on_job_start(job_id)
             job_started = True
             _logger.info("已创建打印任务：printer=%s job_id=%s name=%s pages=%s",
                          self.printer_name, job_id, job_name, len(side_order))

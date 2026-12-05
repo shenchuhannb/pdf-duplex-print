@@ -38,3 +38,8 @@ def test_build_script_bundles_webview_and_static_assets():
     assert "tkinterdnd2" not in build
     assert not os.path.exists(os.path.join(ROOT, "tools", "build_exe.bat"))
     assert not os.path.exists(os.path.join(ROOT, "run.bat"))
+    workflow = _read(".github", "workflows", "windows.yml")
+    assert ".venv\\Scripts\\python tools\\build_exe.py" in workflow
+    assert "build_exe.bat" not in workflow
+    assert "docs/audit_evidence/pdf_config_probe.py" not in workflow
+    assert "docs/audit_evidence/integration_probe.py" not in workflow

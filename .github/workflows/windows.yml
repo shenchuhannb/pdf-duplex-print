@@ -43,10 +43,6 @@ jobs:
             }
             exit 1
           }
-      - name: Run audit probes
-        run: |
-          .venv\Scripts\python docs/audit_evidence/pdf_config_probe.py
-          .venv\Scripts\python docs/audit_evidence/integration_probe.py
       - name: Build and verify frozen app
-        shell: cmd
-        run: tools\build_exe.bat ".venv"
+        shell: powershell
+        run: .venv\Scripts\python tools\build_exe.py

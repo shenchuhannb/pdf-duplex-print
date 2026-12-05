@@ -76,6 +76,13 @@ def build(python: Path) -> Path:
 
 
 def main() -> int:
+    # GitHub Windows Runner 的 stdout/stderr 可能是 cp1252；中文成功信息或
+    # 异常路径若直接打印，会在构建和自检已经成功后仍抛出 UnicodeEncodeError。
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (AttributeError, OSError, ValueError):
+            pass
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--python", type=Path, default=Path(sys.executable),

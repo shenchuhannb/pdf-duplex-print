@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """启动入口与打包脚本：源码运行与发行版必须进入同一 WebView2 界面。"""
 import os
+import subprocess
+import sys
 
 import pdf_duplex_print
 
@@ -43,3 +45,10 @@ def test_build_script_bundles_webview_and_static_assets():
     assert "build_exe.bat" not in workflow
     assert "docs/audit_evidence/pdf_config_probe.py" not in workflow
     assert "docs/audit_evidence/integration_probe.py" not in workflow
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "cp1252"
+    help_result = subprocess.run(
+        [sys.executable, os.path.join(ROOT, "tools", "build_exe.py"), "--help"],
+        cwd=ROOT, env=env, capture_output=True, timeout=30, check=False)
+    assert help_result.returncode == 0, help_result.stderr.decode("utf-8", errors="replace")
+    assert "用于构建的 Python 解释器" in help_result.stdout.decode("utf-8")

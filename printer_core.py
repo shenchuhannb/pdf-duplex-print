@@ -419,6 +419,9 @@ def _paper_dest_rect(
     """
     if (phys_w <= 0 or phys_h <= 0 or off_x < 0 or off_y < 0
             or phys_w < printable_w + off_x or phys_h < printable_h + off_y):
+        _logger.warning(
+            "驱动未返回一致的物理纸张尺寸/偏移，回退为适配可打印区；"
+            "前级排版已考虑可打印区时可能再次缩小")
         return _fit_rect(src_w, src_h, printable_w, printable_h)
     scale = min(phys_w / src_w, phys_h / src_h)
     width = max(1, int(round(src_w * scale)))
@@ -429,29 +432,38 @@ def _paper_dest_rect(
 
 
 def _prepare_dib(pixmap):
-    """把 PyMuPDF 的紧密 RGB 采样补齐为 GDI 要求的 4 字节对齐扫描行。
+    """把 RGB 采样转换为 GDI 24-bit DIB 所需的 BGR，并对齐扫描行。
 
-    BITMAPINFOHEADER 规定：未压缩 DIB 的每一行按 DWORD（4 字节）对齐。
-    返回 (位图数据指针, 对齐后的每行字节数, 需要保持引用的对象)。
+    PyMuPDF/Pillow 的 RGB 三通道顺序不能直接交给 StretchDIBits：24-bit DIB
+    每个像素按 B、G、R 存储。BITMAPINFOHEADER 还要求每行按 DWORD（4 字节）
+    对齐。返回 (位图数据指针, 对齐后的每行字节数, 需要保持引用的对象)。
     """
+    if Image is None:
+        raise PrintError("缺少 Pillow 库，无法转换打印位图；请执行：pip install Pillow")
     width, height = pixmap.width, pixmap.height
     src_stride = pixmap.stride
     dst_stride = (width * 3 + 3) & ~3
-    samples = pixmap.samples
-    samples_ref = ctypes.c_char_p(samples)
+    # frombytes 支持源 stride；raw 模式 BGR 在 C 层完成通道重排，避免逐像素 Python 循环。
+    rgb_image = Image.frombytes(
+        "RGB", (width, height), pixmap.samples, "raw", "RGB", src_stride, 1)
+    bgr_samples = rgb_image.tobytes("raw", "BGR")
+    samples_ref = ctypes.c_char_p(bgr_samples)
 
-    if src_stride == dst_stride:
-        return ctypes.cast(samples_ref, ctypes.c_void_p), dst_stride, samples_ref
+    if dst_stride == width * 3:
+        return (ctypes.cast(samples_ref, ctypes.c_void_p), dst_stride,
+                (samples_ref, bgr_samples, rgb_image))
 
     buffer = ctypes.create_string_buffer(dst_stride * height)
     src_addr = ctypes.cast(samples_ref, ctypes.c_void_p).value
+    packed_stride = width * 3
     for row in range(height):
         ctypes.memmove(
             ctypes.addressof(buffer) + row * dst_stride,
-            src_addr + row * src_stride,
-            src_stride,
+            src_addr + row * packed_stride,
+            packed_stride,
         )
-    return ctypes.cast(buffer, ctypes.c_void_p), dst_stride, buffer
+    return (ctypes.cast(buffer, ctypes.c_void_p), dst_stride,
+            (buffer, bgr_samples, rgb_image))
 
 
 def _render_page(page, dpi: int, annots: bool = True):
@@ -468,7 +480,7 @@ def _render_page(page, dpi: int, annots: bool = True):
         # 用户可能拿到比预期模糊的输出，必须在日志里留下原因
         _logger.warning(
             "页面位图超过 %d 万像素上限，已自动降采样（等效约 %.0f DPI），输出清晰度会下降",
-            MAX_RENDER_PIXELS // 1_000_000, scale * 72)
+            MAX_RENDER_PIXELS // 10_000, scale * 72)
     matrix = fitz.Matrix(scale, scale)
     return page.get_pixmap(matrix=matrix, colorspace=fitz.csRGB, alpha=False, annots=annots)
 
@@ -1003,6 +1015,19 @@ class PrinterOptions:
     annots: bool = True
 
 
+def _effective_render_dpi(options: PrinterOptions, device_dpi_x: int, device_dpi_y: int) -> int:
+    """返回打印渲染 DPI；仅高质量模式主动匹配设备分辨率。
+
+    draft/normal 尊重用户 DPI，避免普通任务突然增加数倍的渲染和 spool 开销。
+    high 至少采用设备 X/Y 中较大的 DPI，防止 300 DPI 位图被二次放大到 600 DPI。
+    后续仍可能受 MAX_RENDER_PIXELS 限制，实际值必须结合日志判断。
+    """
+    requested = max(int(options.dpi), 72)
+    if options.print_quality != "high":
+        return requested
+    return max(requested, int(device_dpi_x), int(device_dpi_y), 72)
+
+
 def devmode_field_updates(options: PrinterOptions) -> Dict[str, object]:
     """把打印选项转换为 DEVMODE 字段更新（纯函数，便于单测）。
 
@@ -1048,6 +1073,33 @@ def devmode_field_updates(options: PrinterOptions) -> Dict[str, object]:
     return updates
 
 
+def _validate_devmode_fields(actual, updates: Dict[str, object]) -> None:
+    """校验驱动回读；颜色/质量提示可回退，其余关键字段严格失败。
+
+    color/gray/mono 均已在 _rasterize() 内生成对应像素，dmColor 只是驱动提示。
+    高质量模式的渲染 DPI 也由应用直接控制；驱动不接受 DMRES_HIGH/DRAFT 时，
+    不能把未执行的驱动质量伪装成成功，必须留下可审计警告。
+    """
+    for name in ("dmDuplex", "dmCopies", "dmNup", "dmPaperSize", "dmPaperWidth",
+                 "dmPaperLength", "dmOrientation", "dmColor", "dmDefaultSource",
+                 "dmPrintQuality"):
+        if name not in updates:
+            continue
+        expected = int(updates[name])
+        received = int(getattr(actual, name))
+        if received == expected:
+            continue
+        if name in ("dmColor", "dmPrintQuality"):
+            _logger.warning(
+                "打印机驱动回退 %s：requested=%s actual=%s；"
+                "应用侧像素和渲染 DPI 已确定，保留驱动实际设置并继续",
+                name, expected, received)
+            continue
+        raise PrintError(
+            f"打印机驱动未接受必要字段 {name}；为避免错误出纸，已停止打印。"
+        )
+
+
 def _create_printer_dc(printer_name: str, options: PrinterOptions):
     """创建 HDC，并确认驱动实际接受手动双面所需的关键 DEVMODE 字段。"""
     devmode_buffer = None
@@ -1083,13 +1135,7 @@ def _create_printer_dc(printer_name: str, options: PrinterOptions):
                 "为避免错误出纸，已停止打印。"
             )
         actual = devmode_ptr.contents
-        for name in ("dmDuplex", "dmCopies", "dmNup", "dmPaperSize", "dmPaperWidth",
-                     "dmPaperLength", "dmOrientation", "dmColor", "dmDefaultSource",
-                     "dmPrintQuality"):
-            if name in updates and int(getattr(actual, name)) != int(updates[name]):
-                raise PrintError(
-                    f"打印机驱动未接受必要字段 {name}；为避免错误出纸，已停止打印。"
-                )
+        _validate_devmode_fields(actual, updates)
     except PrintError:
         devmode_ptr = None
         devmode_buffer = None
@@ -1210,19 +1256,34 @@ class GdiPrinter:
             phys_h = _gdi32.GetDeviceCaps(hdc, PHYSICALHEIGHT)
             off_x = _gdi32.GetDeviceCaps(hdc, PHYSICALOFFSETX)
             off_y = _gdi32.GetDeviceCaps(hdc, PHYSICALOFFSETY)
+            device_dpi_x = _gdi32.GetDeviceCaps(hdc, 88)  # LOGPIXELSX
+            device_dpi_y = _gdi32.GetDeviceCaps(hdc, 90)  # LOGPIXELSY
+            render_dpi = _effective_render_dpi(
+                self.options, device_dpi_x, device_dpi_y)
+            _logger.info(
+                "打印渲染分辨率：printer=%s quality=%s requested_dpi=%s effective_dpi=%s "
+                "device_dpi=%sx%s paper_dc=%sx%s",
+                self.printer_name, self.options.print_quality, self.options.dpi,
+                render_dpi, device_dpi_x, device_dpi_y, phys_w, phys_h)
 
             # 先渲染首面，再调用 StartDoc。渲染失败时不会创建一个随后被
             # AbortDoc 删除的“幽灵任务”，用户可以直接看到真实 PDF 错误。
             first_page = doc[side_order[0] - 1]
             try:
                 first_raster = _rasterize(
-                    first_page, self.options.dpi, self.options.color_mode,
+                    first_page, render_dpi, self.options.color_mode,
                     ink_saver=getattr(self.options, "ink_saver", False),
                     annots=getattr(self.options, "annots", True),
                 )
             except Exception as exc:
                 raise PrintError(
                     f"渲染 PDF 第 {side_order[0]} 页失败，未提交打印任务：{exc}") from exc
+            actual_dpi_x = first_raster.width * 72.0 / first_page.rect.width
+            actual_dpi_y = first_raster.height * 72.0 / first_page.rect.height
+            _logger.info(
+                "首页实际渲染：page=%s bitmap=%sx%s actual_dpi=%.1fx%.1f",
+                side_order[0], first_raster.width, first_raster.height,
+                actual_dpi_x, actual_dpi_y)
 
             doc_info = _DOCINFOW()
             doc_info.cbSize = ctypes.sizeof(_DOCINFOW)
@@ -1252,7 +1313,7 @@ class GdiPrinter:
                 else:
                     try:
                         raster = _rasterize(
-                            page, self.options.dpi, self.options.color_mode,
+                            page, render_dpi, self.options.color_mode,
                             ink_saver=getattr(self.options, "ink_saver", False),
                             annots=getattr(self.options, "annots", True),
                         )

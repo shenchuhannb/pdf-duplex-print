@@ -87,11 +87,11 @@ def _self_check() -> int:
     """无窗口自检：验证 WebView 运行所需依赖、打包资源与任务栏身份。
 
     结果写入环境变量 PDF_DUPLEX_SELF_CHECK_FILE 指定的文件（可选），否则
-    打印到 stdout；首行 `ok=True/False` 供 tools/build_exe.bat 判定冻结包
+    打印到 stdout；首行 `ok=True/False` 供 tools/build_exe.py 判定冻结包
     是否完整（静态资源未打进 EXE 时这里会失败，而不是等到运行时 404）。
     """
     missing_deps = []
-    for module_name in ("webview", "bottle", "fitz", "win32print"):
+    for module_name in ("webview", "bottle", "fitz", "win32print", "pywinauto", "comtypes"):
         try:
             __import__(module_name)
         except Exception:

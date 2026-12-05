@@ -929,7 +929,7 @@ state.advanced = {
   annots: false, skip_blank: false,
   margin_left_mm: 0, margin_top_mm: 0, margin_right_mm: 0, margin_bottom_mm: 0,
   crop_left_mm: 0, crop_top_mm: 0, crop_right_mm: 0, crop_bottom_mm: 0,
-  color_mode: "color", print_quality: "normal", dpi: 300, ink_saver: false,
+  color_mode: "color", print_backend: "gdi", print_quality: "normal", dpi: 300, ink_saver: false,
   wait_mode: "queue", delay: 15, source_name: "自动选择", collate: "collate",
   reverse: false, per_file: false, copy_exec_on: false,
   keep_output: false, auto_open: false, output_dir: "",
@@ -989,9 +989,10 @@ function buildAdvancedForm() {
   </div>
   <div class="adv-section"><div class="adv-section-title">打印质量</div>
     <div class="adv-grid">
+      <label class="form-row" title="Acrobat 原生通过 Acrobat 打印对话框输出；失败仅在提交前回退 GDI。mono 与非等比 paper 使用 GDI。"><span>打印后端</span>${sel("print_backend", schemes.print_backends, a.print_backend)}</label>
       <label class="form-row"><span>色彩</span>${sel("color_mode", schemes.color_modes, a.color_mode)}</label>
-      <label class="form-row"><span>质量</span>${sel("print_quality", schemes.qualities, a.print_quality)}</label>
-      <label class="form-row"><span>DPI</span>${num("dpi", a.dpi, 72, 1200)}</label>
+      <label class="form-row" title="质量与下方 DPI 仅用于内置 GDI；Acrobat 原生使用其自身渲染和高级设置"><span>质量（GDI）</span>${sel("print_quality", schemes.qualities, a.print_quality)}</label>
+      <label class="form-row"><span>DPI（GDI）</span>${num("dpi", a.dpi, 72, 1200)}</label>
       ${chk("ink_saver", "省墨模式", a.ink_saver)}
       ${chk("annots", "打印批注/注释", a.annots)}
       ${chk("skip_blank", "跳过空白页", a.skip_blank)}
@@ -1015,7 +1016,7 @@ function buildAdvancedForm() {
 function readAdvancedForm() {
   const a = advancedDraft;
   const ids = ["paper_name", "orientation", "scale_mode", "nup", "page_order",
-               "color_mode", "print_quality", "wait_mode", "source_name", "output_dir", "collate"];
+                "color_mode", "print_backend", "print_quality", "wait_mode", "source_name", "output_dir", "collate"];
   for (const k of ids) {
     const el = $(`adv-${k}`);
     if (el) a[k] = k === "nup" ? parseInt(el.value, 10) : el.value;
@@ -1061,7 +1062,7 @@ window.resetAdvanced = function (_acrobat = false) {
     nup_border: false, page_order: "row", booklet: false, auto_rotate: !!_acrobat,
     annots: false, skip_blank: false, margin_left_mm: 0, margin_top_mm: 0,
     margin_right_mm: 0, margin_bottom_mm: 0, crop_left_mm: 0, crop_top_mm: 0,
-    crop_right_mm: 0, crop_bottom_mm: 0, color_mode: "color", print_quality: "normal",
+    crop_right_mm: 0, crop_bottom_mm: 0, color_mode: "color", print_backend: "gdi", print_quality: "normal",
     dpi: 300, ink_saver: false, wait_mode: "queue", delay: 15,
     source_name: "自动选择", collate: "collate", reverse: false, per_file: false,
     copy_exec_on: false, keep_output: false, auto_open: false, output_dir: "",

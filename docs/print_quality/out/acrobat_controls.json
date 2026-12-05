@@ -1,0 +1,1272 @@
+[
+  {
+    "name": "打印",
+    "type": "Window",
+    "rect": [
+      617,
+      308,
+      1943,
+      1220
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      628,
+      353,
+      1932,
+      1209
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      636,
+      373,
+      1924,
+      479
+    ]
+  },
+  {
+    "name": "打印机(N)：",
+    "type": "Text",
+    "rect": [
+      656,
+      383,
+      755,
+      408
+    ]
+  },
+  {
+    "name": "打印机(N)：",
+    "type": "ComboBox",
+    "rect": [
+      757,
+      375,
+      1195,
+      409
+    ]
+  },
+  {
+    "name": "打印机(N)：",
+    "type": "Text",
+    "rect": [
+      3,
+      3,
+      409,
+      31
+    ]
+  },
+  {
+    "name": "打开",
+    "type": "Button",
+    "rect": [
+      1170,
+      376,
+      1194,
+      408
+    ]
+  },
+  {
+    "name": "属性(P)",
+    "type": "Button",
+    "rect": [
+      1199,
+      374,
+      1342,
+      418
+    ]
+  },
+  {
+    "name": "高级(D)",
+    "type": "Button",
+    "rect": [
+      1346,
+      374,
+      1489,
+      418
+    ]
+  },
+  {
+    "name": "帮助(H)",
+    "type": "Hyperlink",
+    "rect": [
+      1812,
+      374,
+      1878,
+      411
+    ]
+  },
+  {
+    "name": "",
+    "type": "Text",
+    "rect": [
+      1880,
+      374,
+      1904,
+      398
+    ]
+  },
+  {
+    "name": "份数(C)：",
+    "type": "Text",
+    "rect": [
+      656,
+      434,
+      734,
+      459
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      736,
+      428,
+      832,
+      466
+    ]
+  },
+  {
+    "name": "1",
+    "type": "Edit",
+    "rect": [
+      736,
+      428,
+      805,
+      466
+    ]
+  },
+  {
+    "name": "",
+    "type": "Spinner",
+    "rect": [
+      806,
+      428,
+      832,
+      466
+    ]
+  },
+  {
+    "name": "多",
+    "type": "Button",
+    "rect": [
+      806,
+      428,
+      832,
+      447
+    ]
+  },
+  {
+    "name": "少",
+    "type": "Button",
+    "rect": [
+      806,
+      447,
+      832,
+      466
+    ]
+  },
+  {
+    "name": "以灰度（黑白色）打印(Y)",
+    "type": "CheckBox",
+    "rect": [
+      1330,
+      432,
+      1601,
+      462
+    ]
+  },
+  {
+    "name": "节省墨水/墨粉",
+    "type": "CheckBox",
+    "rect": [
+      1601,
+      432,
+      1783,
+      462
+    ]
+  },
+  {
+    "name": "",
+    "type": "Text",
+    "rect": [
+      1783,
+      432,
+      1807,
+      456
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      634,
+      359,
+      1926,
+      481
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      636,
+      489,
+      1424,
+      683
+    ]
+  },
+  {
+    "name": "要打印的页面",
+    "type": "Text",
+    "rect": [
+      656,
+      497,
+      776,
+      522
+    ]
+  },
+  {
+    "name": "所有页面(A)",
+    "type": "RadioButton",
+    "rect": [
+      656,
+      530,
+      815,
+      560
+    ]
+  },
+  {
+    "name": "当前页面(U)",
+    "type": "RadioButton",
+    "rect": [
+      852,
+      530,
+      1011,
+      560
+    ]
+  },
+  {
+    "name": "页面(G)",
+    "type": "RadioButton",
+    "rect": [
+      1029,
+      530,
+      1150,
+      560
+    ]
+  },
+  {
+    "name": "1",
+    "type": "Edit",
+    "rect": [
+      1154,
+      526,
+      1404,
+      564
+    ]
+  },
+  {
+    "name": "",
+    "type": "Text",
+    "rect": [
+      656,
+      568,
+      680,
+      592
+    ]
+  },
+  {
+    "name": "更多选项",
+    "type": "Text",
+    "rect": [
+      680,
+      568,
+      756,
+      593
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      689,
+      597,
+      1143,
+      673
+    ]
+  },
+  {
+    "name": "当前视图(V)",
+    "type": "RadioButton",
+    "rect": [
+      689,
+      597,
+      847,
+      627
+    ]
+  },
+  {
+    "name": "逆页序打印(E)",
+    "type": "CheckBox",
+    "rect": [
+      851,
+      597,
+      1026,
+      627
+    ]
+  },
+  {
+    "name": "奇数页或偶数页：",
+    "type": "Text",
+    "rect": [
+      689,
+      639,
+      841,
+      664
+    ]
+  },
+  {
+    "name": "奇数页或偶数页：",
+    "type": "ComboBox",
+    "rect": [
+      845,
+      631,
+      1143,
+      665
+    ]
+  },
+  {
+    "name": "奇数页或偶数页：",
+    "type": "Text",
+    "rect": [
+      3,
+      3,
+      269,
+      31
+    ]
+  },
+  {
+    "name": "打开",
+    "type": "Button",
+    "rect": [
+      1118,
+      632,
+      1142,
+      664
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      634,
+      475,
+      1426,
+      685
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      636,
+      693,
+      1424,
+      924
+    ]
+  },
+  {
+    "name": "调整页面大小和处理页面",
+    "type": "Text",
+    "rect": [
+      656,
+      704,
+      876,
+      729
+    ]
+  },
+  {
+    "name": "",
+    "type": "Text",
+    "rect": [
+      880,
+      704,
+      904,
+      728
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      656,
+      733,
+      1404,
+      781
+    ]
+  },
+  {
+    "name": "大小(I)",
+    "type": "RadioButton",
+    "rect": [
+      656,
+      733,
+      806,
+      781
+    ]
+  },
+  {
+    "name": "海报",
+    "type": "RadioButton",
+    "rect": [
+      810,
+      733,
+      960,
+      781
+    ]
+  },
+  {
+    "name": "多页",
+    "type": "RadioButton",
+    "rect": [
+      964,
+      733,
+      1114,
+      781
+    ]
+  },
+  {
+    "name": "小册子",
+    "type": "RadioButton",
+    "rect": [
+      1118,
+      733,
+      1268,
+      781
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      656,
+      785,
+      1404,
+      911
+    ]
+  },
+  {
+    "name": "适合(F)",
+    "type": "RadioButton",
+    "rect": [
+      656,
+      795,
+      774,
+      825
+    ]
+  },
+  {
+    "name": "缩小过大的页面",
+    "type": "RadioButton",
+    "rect": [
+      656,
+      833,
+      850,
+      863
+    ]
+  },
+  {
+    "name": "实际大小",
+    "type": "RadioButton",
+    "rect": [
+      854,
+      795,
+      991,
+      825
+    ]
+  },
+  {
+    "name": "自定义比例：",
+    "type": "RadioButton",
+    "rect": [
+      854,
+      833,
+      1029,
+      863
+    ]
+  },
+  {
+    "name": "100",
+    "type": "Edit",
+    "rect": [
+      1033,
+      829,
+      1129,
+      867
+    ]
+  },
+  {
+    "name": "%",
+    "type": "Text",
+    "rect": [
+      1133,
+      835,
+      1148,
+      860
+    ]
+  },
+  {
+    "name": "按照 PDF 页面大小选择纸张来源(Z)",
+    "type": "CheckBox",
+    "rect": [
+      656,
+      879,
+      1007,
+      909
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      634,
+      679,
+      1426,
+      926
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      636,
+      934,
+      1424,
+      1017
+    ]
+  },
+  {
+    "name": "方向：",
+    "type": "Text",
+    "rect": [
+      656,
+      942,
+      713,
+      967
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      656,
+      971,
+      994,
+      1001
+    ]
+  },
+  {
+    "name": "自动 ",
+    "type": "RadioButton",
+    "rect": [
+      656,
+      971,
+      760,
+      1001
+    ]
+  },
+  {
+    "name": "纵向",
+    "type": "RadioButton",
+    "rect": [
+      778,
+      971,
+      877,
+      1001
+    ]
+  },
+  {
+    "name": "横向",
+    "type": "RadioButton",
+    "rect": [
+      895,
+      971,
+      994,
+      1001
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      634,
+      920,
+      1426,
+      1019
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      636,
+      1027,
+      1424,
+      1128
+    ]
+  },
+  {
+    "name": "注释和表单(M)",
+    "type": "Text",
+    "rect": [
+      656,
+      1035,
+      787,
+      1060
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      656,
+      1064,
+      1404,
+      1118
+    ]
+  },
+  {
+    "name": "",
+    "type": "ComboBox",
+    "rect": [
+      656,
+      1065,
+      1046,
+      1099
+    ]
+  },
+  {
+    "name": "",
+    "type": "Text",
+    "rect": [
+      3,
+      3,
+      361,
+      31
+    ]
+  },
+  {
+    "name": "打开",
+    "type": "Button",
+    "rect": [
+      1021,
+      1066,
+      1045,
+      1098
+    ]
+  },
+  {
+    "name": "小结注释(T)",
+    "type": "Button",
+    "rect": [
+      1050,
+      1064,
+      1193,
+      1108
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      634,
+      1013,
+      1426,
+      1130
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      1430,
+      489,
+      1924,
+      1117
+    ]
+  },
+  {
+    "name": " 比例：100% ",
+    "type": "Text",
+    "rect": [
+      1450,
+      487,
+      1904,
+      512
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      1450,
+      516,
+      1863,
+      1026
+    ]
+  },
+  {
+    "name": "",
+    "type": "Text",
+    "rect": [
+      1450,
+      516,
+      1863,
+      1026
+    ]
+  },
+  {
+    "name": "<",
+    "type": "Button",
+    "rect": [
+      1450,
+      1034,
+      1498,
+      1078
+    ]
+  },
+  {
+    "name": "",
+    "type": "Slider",
+    "rect": [
+      1533,
+      1034,
+      1821,
+      1072
+    ]
+  },
+  {
+    "name": "位置",
+    "type": "Thumb",
+    "rect": [
+      1544,
+      1036,
+      1561,
+      1065
+    ]
+  },
+  {
+    "name": "向右翻页",
+    "type": "Button",
+    "rect": [
+      1561,
+      1046,
+      1810,
+      1052
+    ]
+  },
+  {
+    "name": ">",
+    "type": "Button",
+    "rect": [
+      1856,
+      1034,
+      1904,
+      1078
+    ]
+  },
+  {
+    "name": "第 1 页，共 1 页 (1)",
+    "type": "Text",
+    "rect": [
+      1561,
+      1082,
+      1792,
+      1107
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      1428,
+      475,
+      1926,
+      1119
+    ]
+  },
+  {
+    "name": "页面设置(S)...",
+    "type": "Button",
+    "rect": [
+      634,
+      1139,
+      780,
+      1183
+    ]
+  },
+  {
+    "name": "",
+    "type": "Group",
+    "rect": [
+      1614,
+      1124,
+      1926,
+      1198
+    ]
+  },
+  {
+    "name": "打印",
+    "type": "Button",
+    "rect": [
+      1627,
+      1139,
+      1770,
+      1183
+    ]
+  },
+  {
+    "name": "取消",
+    "type": "Button",
+    "rect": [
+      1780,
+      1139,
+      1923,
+      1183
+    ]
+  },
+  {
+    "name": "",
+    "type": "TitleBar",
+    "rect": [
+      628,
+      311,
+      1932,
+      353
+    ]
+  },
+  {
+    "name": "关闭",
+    "type": "Button",
+    "rect": [
+      1881,
+      309,
+      1933,
+      353
+    ]
+  },
+  {
+    "name": "TopTabBarContainerViewForDocs",
+    "type": "Pane",
+    "rect": [
+      0,
+      64,
+      2560,
+      118
+    ]
+  },
+  {
+    "name": "AVUITopRightCommandCluster",
+    "type": "Pane",
+    "rect": [
+      2248,
+      65,
+      2560,
+      117
+    ]
+  },
+  {
+    "name": "AVTabLinksContainerViewForDocs",
+    "type": "Pane",
+    "rect": [
+      0,
+      64,
+      2248,
+      118
+    ]
+  },
+  {
+    "name": "AVTabsContainerView",
+    "type": "Pane",
+    "rect": [
+      0,
+      118,
+      2560,
+      1528
+    ]
+  },
+  {
+    "name": "AVDocumentMainView",
+    "type": "Pane",
+    "rect": [
+      0,
+      118,
+      2560,
+      1528
+    ]
+  },
+  {
+    "name": "",
+    "type": "Edit",
+    "rect": [
+      1183,
+      139,
+      1247,
+      167
+    ]
+  },
+  {
+    "name": "",
+    "type": "Edit",
+    "rect": [
+      787,
+      139,
+      825,
+      167
+    ]
+  },
+  {
+    "name": "AVTaskPaneHostView",
+    "type": "Pane",
+    "rect": [
+      2490,
+      188,
+      2560,
+      1528
+    ]
+  },
+  {
+    "name": "AVNarrowScrollView",
+    "type": "Pane",
+    "rect": [
+      2491,
+      258,
+      2560,
+      1458
+    ]
+  },
+  {
+    "name": "AVTableContainerView",
+    "type": "Pane",
+    "rect": [
+      2491,
+      258,
+      2560,
+      1458
+    ]
+  },
+  {
+    "name": "AVScrollView",
+    "type": "Pane",
+    "rect": [
+      2491,
+      258,
+      2560,
+      1458
+    ]
+  },
+  {
+    "name": "AVExpandCollapseButtonView",
+    "type": "Pane",
+    "rect": [
+      2457,
+      188,
+      2490,
+      1528
+    ]
+  },
+  {
+    "name": "AVFlipContainerView",
+    "type": "Pane",
+    "rect": [
+      0,
+      188,
+      2457,
+      1528
+    ]
+  },
+  {
+    "name": "AVSplitterView",
+    "type": "Pane",
+    "rect": [
+      0,
+      188,
+      2457,
+      1528
+    ]
+  },
+  {
+    "name": "AVSplitationPageView",
+    "type": "Pane",
+    "rect": [
+      0,
+      188,
+      2457,
+      1528
+    ]
+  },
+  {
+    "name": "AVSplitterView",
+    "type": "Pane",
+    "rect": [
+      33,
+      188,
+      2457,
+      1528
+    ]
+  },
+  {
+    "name": "AVScrolledPageView",
+    "type": "Pane",
+    "rect": [
+      33,
+      188,
+      2457,
+      1528
+    ]
+  },
+  {
+    "name": "AVScrollView",
+    "type": "Pane",
+    "rect": [
+      33,
+      188,
+      2457,
+      1528
+    ]
+  },
+  {
+    "name": "AVTableContainerView",
+    "type": "Pane",
+    "rect": [
+      33,
+      1529,
+      262,
+      1554
+    ]
+  },
+  {
+    "name": "20.998 x 29.697 厘米",
+    "type": "Image",
+    "rect": [
+      63,
+      1529,
+      232,
+      1555
+    ]
+  },
+  {
+    "name": "AVSplitterDragView",
+    "type": "Pane",
+    "rect": [
+      2431,
+      188,
+      2457,
+      200
+    ]
+  },
+  {
+    "name": "AVPageView",
+    "type": "Pane",
+    "rect": [
+      33,
+      188,
+      2431,
+      1528
+    ]
+  },
+  {
+    "name": "",
+    "type": "ScrollBar",
+    "rect": [
+      2431,
+      200,
+      2457,
+      1528
+    ]
+  },
+  {
+    "name": "上一行",
+    "type": "Button",
+    "rect": [
+      2431,
+      200,
+      2457,
+      226
+    ]
+  },
+  {
+    "name": "位置",
+    "type": "Thumb",
+    "rect": [
+      2431,
+      226,
+      2457,
+      730
+    ]
+  },
+  {
+    "name": "向下翻页",
+    "type": "Button",
+    "rect": [
+      2431,
+      730,
+      2457,
+      1502
+    ]
+  },
+  {
+    "name": "下一行",
+    "type": "Button",
+    "rect": [
+      2431,
+      1502,
+      2457,
+      1528
+    ]
+  },
+  {
+    "name": "AVExpandCollapseButtonView",
+    "type": "Pane",
+    "rect": [
+      0,
+      188,
+      33,
+      1528
+    ]
+  },
+  {
+    "name": "",
+    "type": "TitleBar",
+    "rect": [
+      24,
+      -8,
+      2560,
+      34
+    ]
+  },
+  {
+    "name": "系统",
+    "type": "MenuBar",
+    "rect": [
+      0,
+      0,
+      33,
+      33
+    ]
+  },
+  {
+    "name": "系统",
+    "type": "MenuItem",
+    "rect": [
+      0,
+      0,
+      33,
+      33
+    ]
+  },
+  {
+    "name": "最小化",
+    "type": "Button",
+    "rect": [
+      2347,
+      0,
+      2418,
+      33
+    ]
+  },
+  {
+    "name": "还原",
+    "type": "Button",
+    "rect": [
+      2418,
+      0,
+      2488,
+      33
+    ]
+  },
+  {
+    "name": "关闭",
+    "type": "Button",
+    "rect": [
+      2488,
+      0,
+      2560,
+      33
+    ]
+  },
+  {
+    "name": "应用程序",
+    "type": "MenuBar",
+    "rect": [
+      0,
+      34,
+      2560,
+      63
+    ]
+  },
+  {
+    "name": "文件(F)",
+    "type": "MenuItem",
+    "rect": [
+      0,
+      34,
+      80,
+      63
+    ]
+  },
+  {
+    "name": "编辑(E)",
+    "type": "MenuItem",
+    "rect": [
+      80,
+      34,
+      160,
+      63
+    ]
+  },
+  {
+    "name": "视图(V)",
+    "type": "MenuItem",
+    "rect": [
+      160,
+      34,
+      242,
+      63
+    ]
+  },
+  {
+    "name": "电子签名",
+    "type": "MenuItem",
+    "rect": [
+      242,
+      34,
+      336,
+      63
+    ]
+  },
+  {
+    "name": "窗口(W)",
+    "type": "MenuItem",
+    "rect": [
+      336,
+      34,
+      424,
+      63
+    ]
+  },
+  {
+    "name": "帮助(H)",
+    "type": "MenuItem",
+    "rect": [
+      424,
+      34,
+      508,
+      63
+    ]
+  }
+]

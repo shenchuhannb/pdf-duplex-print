@@ -28,9 +28,13 @@ def test_webview_entry_handles_word_worker_and_self_check():
 
 
 def test_build_script_bundles_webview_and_static_assets():
-    build = _read("tools", "build_exe.bat")
-    assert "--collect-all webview" in build
-    assert "webapp\\static;webapp\\static" in build
-    assert "pdf_duplex_print.py" in build
-    # 旧 Tk 界面已移除，打包不应再收集 tkinterdnd2。
+    build = _read("tools", "build_exe.py")
+    assert '"--onefile"' in build
+    assert '"--collect-all", "webview"' in build
+    assert '"--collect-all", "pywinauto"' in build
+    assert '"--add-data", "webapp/static;webapp/static"' in build
+    assert '"pdf_duplex_print.py"' in build
+    # 旧 Tk 界面与批处理构建入口均已移除。
     assert "tkinterdnd2" not in build
+    assert not os.path.exists(os.path.join(ROOT, "tools", "build_exe.bat"))
+    assert not os.path.exists(os.path.join(ROOT, "run.bat"))

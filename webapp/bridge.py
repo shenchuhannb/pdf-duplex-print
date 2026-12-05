@@ -48,6 +48,10 @@ from printer_core import (
     open_directory, set_job_paused, wait_for_print_job,
 )
 from log_setup import get_logger
+from acrobat_backend import (
+    AcrobatPrintSession, AcrobatUnavailableError, backend_availability,
+    options_from_layout, validate_options, wait_for_acrobat_job,
+)
 
 
 def _ok(**kw) -> Dict[str, Any]:
@@ -884,12 +888,19 @@ class AppBridge:
                 "document.getElementById('btn-print').disabled === false && "
                 "state.files.every((f) => !f.range_error)")
 
-            # 打印机失败统一显示“（脱机）”，并用不存在的名称触发真实失败路径。
-            js("void updatePrinterStatus('SELFTEST-OFFLINE-01')")
+            # 先临时选中不存在的打印机，再触发真实失败路径；否则“当前选择”
+            # 防竞态守卫会有意忽略这个并未被选中的打印机的状态。
+            js("(()=>{const s=document.getElementById('printer-select');"
+               "window.__selftestPrinter=s.value;"
+               "const o=document.createElement('option');"
+               "o.id='selftest-offline-option';o.value=o.textContent='SELFTEST-OFFLINE-01';"
+               "s.appendChild(o);s.value=o.value;void updatePrinterStatus(o.value)})()")
             checks["printer_offline_text"] = wait_js(
                 "document.getElementById('printer-name').textContent.endsWith('（脱机）')"
                 " && document.getElementById('printer-dot').className.indexOf('bad') >= 0")
-            js("void updatePrinterStatus(state.settings.printer)")
+            js("(()=>{const s=document.getElementById('printer-select');"
+               "document.getElementById('selftest-offline-option').remove();"
+               "s.value=window.__selftestPrinter;void updatePrinterStatus(s.value)})()")
 
             checks["recent_select"] = wait_js(
                 "document.getElementById('recent-select').options.length >= 2 && "
@@ -1064,7 +1075,7 @@ class AppBridge:
             js("saveFileOptions({inherit:true, applyAll:true})")
             checks["file_inherit"] = wait_js(
                 "state.files.every(f => !f.range_text && f.copies === null) && "
-                "state.advanced.per_file === false")
+                "state.advanced.per_file === true")
             # 清除逐文件范围后，全局“全部”重新显示为“全部”。
             checks["range_text_back_to_all_after_inherit"] = wait_js(
                 "document.getElementById('range-mode').value === 'all' && "
@@ -1170,6 +1181,11 @@ class AppBridge:
             "qualities": [{"value": "draft", "label": "草稿"},
                           {"value": "normal", "label": "标准"},
                           {"value": "high", "label": "高质量"}],
+            "print_backends": [
+                {"value": "gdi", "label": "内置 GDI（默认）"},
+                {"value": "acrobat", "label": "Acrobat 原生（矢量优先）"},
+            ],
+            "acrobat_backend_available": backend_availability()[0],
             "wait_modes": [{"value": "queue", "label": "监听打印队列（推荐）"},
                            {"value": "delay", "label": "固定延时（秒）"}],
             "flows": [{"value": "batch_all", "label": "整批，最后取纸"},
@@ -1965,6 +1981,26 @@ class AppBridge:
         return f"正面与反面配对打印，共 {sides} 面。"
 
     # ============================================================ 打印
+    def _prepare_print_backend(self, snapshot: dict) -> None:
+        """提交前确认 Acrobat 可用性；仅在此时允许无风险回退 GDI。"""
+        if snapshot.get("print_backend") != "acrobat":
+            snapshot["print_backend"] = "gdi"
+            return
+        try:
+            available, reason = backend_availability()
+            if not available:
+                raise ValueError(reason)
+            validate_options(options_from_layout(
+                snapshot["layout"], snapshot["printer_options"]))
+        except (ValueError, PrintError) as exc:
+            self._log(f"Acrobat 后端不可用：{exc}；本批改用 GDI，尚未提交任何任务。", True)
+            snapshot["print_backend"] = "gdi"
+            return
+        # Acrobat 负责最终物理可打印区缩放；排版阶段不得提前按同一区域再缩一次。
+        snapshot["layout"].printable_insets_pt = None
+        self._log("打印后端：Acrobat 原生（矢量优先；失败仅在提交前回退 GDI）")
+        self._log("Acrobat 负责最终可打印区缩放；custom 百分比只由应用排版执行一次。")
+
     def start_print(self, opts: dict) -> Dict[str, Any]:
         # 锁内只做“检查 + 立即占位”，保证两个并发调用只有一个能进入；
         # 参数校验/打印机探测等耗时操作一律在锁外完成，避免 GUI 调用被锁阻塞。
@@ -1980,6 +2016,7 @@ class AppBridge:
                 raise RuntimeError("部分文件还在转换，请稍候")
             snapshot = self._build_snapshot(opts)
             check_printer_ready(snapshot["printer"])
+            self._prepare_print_backend(snapshot)
         except Exception as exc:
             # 任何校验/快照/打印机探测失败都必须释放占位，否则界面永久禁用打印。
             self._release_print_slot()
@@ -1994,7 +2031,7 @@ class AppBridge:
         except Exception as exc:
             self._release_print_slot()
             return _err(exc)
-        return _ok()
+        return _ok(backend=snapshot["print_backend"])
 
     def _release_print_slot(self) -> None:
         """释放打印占位（start_print 异常路径与工作线程 finally 共用）。"""
@@ -2191,6 +2228,7 @@ class AppBridge:
             settings_store.save_settings(self.vars)
         return {
             "printer": printer,
+            "print_backend": str(opts.get("print_backend", "gdi")),
             "jobs": jobs,
             "copies": copies,
             # 逐文件设置仅在逐文件流程生效；整批流程为空字典（假值）。
@@ -2304,6 +2342,30 @@ class AppBridge:
                 "files": len(prepared), "sheets": sheets,
                 "total_sides": total_sides}
 
+    def _direct_acrobat_source(self, snapshot: dict) -> str:
+        """仅对完全等价的简单任务返回原 PDF，其他任务继续排版。"""
+        if snapshot.get("print_backend") != "acrobat" or snapshot.get("manual_duplex"):
+            return ""
+        if len(snapshot.get("jobs") or []) != 1 or int(snapshot.get("copies") or 1) != 1:
+            return ""
+        if snapshot.get("reverse") or snapshot.get("keep_output"):
+            return ""
+        job = snapshot["jobs"][0]
+        pages = int(job.get("pages") or 0)
+        selected = job.get("abs_pages")
+        if pages < 1 or (selected is not None and selected != list(range(1, pages + 1))):
+            return ""
+        layout = snapshot["layout"]
+        if int(layout.nup) != 1 or layout.booklet or layout.skip_blank:
+            return ""
+        simple_values = (layout.margin_left_mm, layout.margin_top_mm,
+                         layout.margin_right_mm, layout.margin_bottom_mm,
+                         layout.crop_left_mm, layout.crop_top_mm,
+                         layout.crop_right_mm, layout.crop_bottom_mm)
+        if any(abs(float(value)) > 0.001 for value in simple_values):
+            return ""
+        return str(job["path"])
+
     def _worker_main(self, snapshot: dict) -> None:
         prepared = []
         # 供结束汇总统计（列表在同一线程内原地追加，取消时也能拿到已完成部分）。
@@ -2312,6 +2374,22 @@ class AppBridge:
         flow = print_flow_of(snapshot)
         snapshot["print_flow"] = flow
         self._log(f"执行流程：{PRINT_FLOW_LABELS[flow]}（与界面选择一致）")
+        direct_source = self._direct_acrobat_source(snapshot)
+        if direct_source:
+            job = snapshot["jobs"][0]
+            pages = int(job["pages"])
+            order = list(range(1, pages + 1))
+            self._last_prepared = [{"job": job, "path": direct_source, "sides": pages}]
+            self._log("Acrobat 原 PDF 直出：不调用 compose_layout_pdf，不解析或重写原文件；"
+                      "字节副本仅用于唯一队列任务名。")
+            self._post("rows", [(job["iid"], "单面打印中")])
+            self._print_phase_acrobat(
+                job["path"], order, f"PDF {job['name']} 原文件直出", snapshot,
+                f"单面打印 · 《{job['name']}》", snapshot["printer_options"],
+                direct_pdf_path=direct_source)
+            self._post("rows", [(job["iid"], "已完成")])
+            self._log(f"Acrobat 原文件直出完成：《{job['name']}》{pages} 面。")
+            return
         stamp = ""
         with tempfile_tmp() as target_root:
             stamp = os.path.basename(target_root)
@@ -2558,6 +2636,69 @@ class AppBridge:
     def _print_phase(self, pdf_path: str, order: List[int], job_name: str,
                      snapshot: dict, phase_text: str,
                      printer_options: Optional[PrinterOptions] = None) -> None:
+        if snapshot.get("print_backend") == "acrobat":
+            return self._print_phase_acrobat(
+                pdf_path, order, job_name, snapshot, phase_text, printer_options)
+        return self._print_phase_gdi(
+            pdf_path, order, job_name, snapshot, phase_text, printer_options)
+
+    def _print_phase_acrobat(self, pdf_path: str, order: List[int], job_name: str,
+                             snapshot: dict, phase_text: str,
+                             printer_options: Optional[PrinterOptions] = None,
+                             direct_pdf_path: str = "") -> None:
+        """通过 Acrobat 原生后端提交一个阶段；提交后绝不自动换后端重打。"""
+        if not order:
+            return
+        self._raise_if_stopped()
+        self._post("status", phase_text)
+        direct = bool(direct_pdf_path)
+        self._log(f"{phase_text}：Acrobat {'原 PDF 直出' if direct else '原生打印'}，"
+                  f"共 {len(order)} 个输出面。")
+        import time
+        started_at = time.time()
+        options = (printer_options if printer_options is not None
+                   else snapshot["printer_options"])
+        session = AcrobatPrintSession(
+            snapshot["printer"], options_from_layout(snapshot["layout"], options, direct=direct),
+            self.stop_event, self.pause_event,
+            on_job_start=lambda value: setattr(self, "current_job_id", value),
+            log=self._log, output_path=str(snapshot.get("acrobat_output_path", "")))
+        try:
+            job_id = session.submit(direct_pdf_path or pdf_path, order, direct=direct)
+        except (AcrobatUnavailableError, ValueError) as exc:
+            session.close()
+            self._log(f"Acrobat 提交前失败：{exc}；本阶段改用 GDI。", True)
+            snapshot["print_backend"] = "gdi"
+            if direct:
+                # 直出失败后不能让 GDI 绕过用户版式；此时才补做排版，且恢复物理内缩。
+                with tempfile_tmp() as fallback_dir:
+                    fallback_pdf = os.path.join(fallback_dir, "acrobat_direct_fallback.pdf")
+                    snapshot["layout"].printable_insets_pt = get_printable_insets_pt(
+                        snapshot["printer"])
+                    compose_layout_pdf(direct_pdf_path, order, fallback_pdf, snapshot["layout"])
+                    return self._print_phase_gdi(
+                        fallback_pdf, order, job_name, snapshot, phase_text, printer_options)
+            return self._print_phase_gdi(
+                pdf_path, order, job_name, snapshot, phase_text, printer_options)
+        except CancelledByUser:
+            session.close()
+            raise
+        try:
+            finished = wait_for_acrobat_job(
+                session, snapshot["wait_mode"], snapshot["delay"], log=self._log)
+            if not finished:
+                raise CancelledByUser("用户取消。")
+        except (PrintTimeoutError, PrintJobUnknownError) as exc:
+            self._confirm_uncertain_phase(phase_text, str(exc))
+        finally:
+            session.close()
+        self._sleep_interruptible(2.0)
+        self._log(f"{phase_text}：Acrobat 任务 #{job_id} 结束，{len(order)} 个输出面，"
+                  f"用时 {time.time() - started_at:.1f} 秒。")
+
+    def _print_phase_gdi(self, pdf_path: str, order: List[int], job_name: str,
+                         snapshot: dict, phase_text: str,
+                         printer_options: Optional[PrinterOptions] = None) -> None:
         """提交一个打印阶段。
 
         printer_options 用于逐文件流程按该文件实际排版纸面设置 DEVMODE 方向；

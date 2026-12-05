@@ -1,0 +1,21 @@
+Control Identifiers:
+
+Dialog - '打印'    (L617, T308, R1943, B1220)
+['打印Dialog', '打印', 'Dialog', '打印0', '打印1']
+child_window(title="打印", class_name="#32770")
+   |
+   | GroupBox - ''    (L628, T353, R1932, B1209)
+   | ['GroupBox', '打印机(&N)：GroupBox', 'GroupBox0', 'GroupBox1', '打印机(&N)：GroupBox0', '打印机(&N)：GroupBox1']
+   | child_window(class_name="GroupBox")
+   |    |
+   |    | GroupBox - ''    (L636, T373, R1924, B479)
+   |    | ['GroupBox2', '打印机(&N)：GroupBox2']
+   |    | child_window(class_name="GroupBox")
+   |    |    |
+   |    |    | Static - '打印机(&N)：'    (L656, T383, R755, B408)
+   |    |    | ['打印机(&N)：', 'Static', '打印机(&N)：Static', 'Static0', 'Static1']
+   |    |    | child_window(title="打印机(&N)：", class_name="Static")
+   |    |    |
+   |    |    | ComboBoxEx - ''    (L757, T375, R1195, B409)
+   |    |    | ['ComboBoxEx', '打印机(&N)：ComboBoxEx', 'ComboBoxEx0', 'ComboBoxEx1']
+   |    |    | child_window(class_name="ComboBoxEx32")

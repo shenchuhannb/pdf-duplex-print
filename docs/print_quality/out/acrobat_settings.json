@@ -1,0 +1,12 @@
+{
+  "printer": "Microsoft Print to PDF",
+  "copies": 1,
+  "page_range": "所有页面",
+  "scaling": "缩小过大的页面",
+  "orientation": "自动",
+  "comments": "文档",
+  "grayscale": 0,
+  "ink_saver": 0,
+  "choose_by_pdf_size": 0,
+  "print_as_image": false
+}

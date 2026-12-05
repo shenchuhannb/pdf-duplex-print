@@ -1,0 +1,128 @@
+{
+  "date": "2026-11-30",
+  "os": "Windows-11-10.0.26300-SP0",
+  "python": "3.13.9 | packaged by Anaconda, Inc. | (main, Oct 21 2025, 19:09:58) [MSC v.1929 64 bit (AMD64)]",
+  "pymupdf": "1.28.0",
+  "printer": "Microsoft Print to PDF",
+  "requested_dpi": 300,
+  "print_quality": "high",
+  "devmode_compatibility_injection": false,
+  "source": "D:\\CodeArts\\2026-11-22-13-27-36\\pdf-duplex-print\\docs\\print_quality\\out\\quality_sample.pdf",
+  "chart": "D:\\CodeArts\\2026-11-22-13-27-36\\pdf-duplex-print\\docs\\print_quality\\out\\image_chart.png",
+  "capture": {
+    "strict_default_precheck": {
+      "ok": true
+    },
+    "printable_insets_pt": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "layout_side_scales": [
+      [
+        99.9999310529266,
+        false
+      ]
+    ],
+    "layout_paper_pt": [
+      595.2755905511812,
+      841.8897637795276
+    ],
+    "HORZRES": 4961,
+    "VERTRES": 7016,
+    "PHYSICALWIDTH": 4961,
+    "PHYSICALHEIGHT": 7016,
+    "PHYSICALOFFSETX": 0,
+    "PHYSICALOFFSETY": 0,
+    "LOGPIXELSX": 600,
+    "LOGPIXELSY": 600,
+    "effective_render_dpi": 600,
+    "options": {
+      "landscape": false,
+      "paper_name": "A4",
+      "paper_width_mm": 210.0,
+      "paper_height_mm": 297.0,
+      "source_code": 7,
+      "color_mode": "color",
+      "print_quality": "high",
+      "dpi": 300,
+      "ink_saver": false,
+      "annots": false
+    }
+  },
+  "pdfs": {
+    "source": {
+      "pages": 1,
+      "page_rects": [
+        [
+          0.0,
+          0.0,
+          595.2760009765625,
+          841.8900146484375
+        ]
+      ],
+      "text_chars": 573,
+      "fonts": 1,
+      "images": [
+        {
+          "width": 2400,
+          "height": 1400,
+          "bpc": 8,
+          "colorspace": "ICCBased",
+          "filter": "/FlateDecode"
+        }
+      ],
+      "bytes": 12509098,
+      "sha256": "75fde28e4ff45640839e59dc0526776cef673c77709156537f3b89f2cd8ae2e4"
+    },
+    "product_layout": {
+      "pages": 1,
+      "page_rects": [
+        [
+          0.0,
+          0.0,
+          595.2755737304688,
+          841.8897705078125
+        ]
+      ],
+      "text_chars": 573,
+      "fonts": 1,
+      "images": [
+        {
+          "width": 2400,
+          "height": 1400,
+          "bpc": 8,
+          "colorspace": "ICCBased",
+          "filter": "/FlateDecode"
+        }
+      ],
+      "bytes": 12498742,
+      "sha256": "4a7ef464a53faf8953abffea7ca2cb355e73a926df27715ca4caf9e496f17e9d"
+    },
+    "product_print": {
+      "pages": 1,
+      "page_rects": [
+        [
+          0.0,
+          0.0,
+          595.3200073242188,
+          841.9200439453125
+        ]
+      ],
+      "text_chars": 0,
+      "fonts": 0,
+      "images": [
+        {
+          "width": 4961,
+          "height": 7016,
+          "bpc": 8,
+          "colorspace": "DeviceRGB",
+          "filter": "/DCTDecode"
+        }
+      ],
+      "bytes": 1247272,
+      "sha256": "9f44d76bdfb20060ab1c47a82d4c58b1cd412f743e95fe3d80636f41d8737c14"
+    }
+  }
+}

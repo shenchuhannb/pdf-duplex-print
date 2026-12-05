@@ -51,6 +51,100 @@ class TestDevmodeUpdates:
         assert devmode_field_updates(PrinterOptions(color_mode="gray"))["dmColor"] == 1
 
 
+class TestDevmodeValidation:
+    def test_color_and_quality_fallback_are_logged_and_allowed(self, monkeypatch):
+        messages = []
+        recorder = types.SimpleNamespace(
+            warning=lambda message, *args: messages.append(message % args))
+        monkeypatch.setattr(printer_core, "_logger", recorder)
+        printer_core._validate_devmode_fields(
+            types.SimpleNamespace(dmColor=2, dmPrintQuality=600),
+            {"dmColor": 1, "dmPrintQuality": -4})
+        assert any("驱动回退 dmColor" in message for message in messages)
+        assert any("驱动回退 dmPrintQuality" in message for message in messages)
+        assert any("requested=-4 actual=600" in message for message in messages)
+
+    @pytest.mark.parametrize("field", ["dmDuplex", "dmCopies", "dmNup", "dmPaperSize"])
+    def test_other_critical_field_mismatch_still_fails(self, field):
+        actual = types.SimpleNamespace(**{field: 999})
+        with pytest.raises(PrintError, match=field):
+            printer_core._validate_devmode_fields(actual, {field: 1})
+
+
+class TestEffectiveRenderDpi:
+    def test_normal_and_draft_respect_requested_dpi(self):
+        for quality in ("draft", "normal"):
+            options = PrinterOptions(dpi=300, print_quality=quality)
+            assert printer_core._effective_render_dpi(options, 600, 600) == 300
+
+    def test_high_matches_device_without_lowering_explicit_higher_dpi(self):
+        assert printer_core._effective_render_dpi(
+            PrinterOptions(dpi=300, print_quality="high"), 600, 300) == 600
+        assert printer_core._effective_render_dpi(
+            PrinterOptions(dpi=1200, print_quality="high"), 600, 600) == 1200
+
+    def test_pixel_cap_warning_uses_actual_wan_unit(self, monkeypatch):
+        fitz = pytest.importorskip("fitz")
+        messages = []
+        recorder = types.SimpleNamespace(
+            warning=lambda message, *args: messages.append(message % args))
+        monkeypatch.setattr(printer_core, "_logger", recorder)
+        sentinel = object()
+        page = types.SimpleNamespace(
+            rect=fitz.Rect(0, 0, 595.276, 841.89),
+            get_pixmap=lambda **_kwargs: sentinel)
+        assert printer_core._render_page(page, 1200) is sentinel
+        assert len(messages) == 1
+        assert "6000 万" in messages[0]
+        assert "60 万" not in messages[0].replace("6000 万", "")
+
+
+class TestPrintOnceEffectiveDpi:
+    @pytest.mark.parametrize("quality,expected", [("normal", 72), ("high", 300)])
+    def test_print_once_uses_effective_device_dpi(self, monkeypatch, quality, expected):
+        fitz = pytest.importorskip("fitz")
+        import ctypes
+
+        caps = {8: 300, 10: 300, 110: 300, 111: 300,
+                112: 0, 113: 0, 88: 300, 90: 300}
+        monkeypatch.setattr(printer_core, "_create_printer_dc",
+                            lambda name, options: (12345, None))
+        gdi = printer_core._gdi32
+        monkeypatch.setattr(gdi, "GetDeviceCaps", lambda hdc, i: caps.get(i, 0))
+        monkeypatch.setattr(gdi, "SetMapMode", lambda hdc, mode: 1)
+        monkeypatch.setattr(gdi, "SetStretchBltMode", lambda hdc, mode: 1)
+        monkeypatch.setattr(gdi, "SetBrushOrgEx", lambda hdc, x, y, pt: 1)
+        monkeypatch.setattr(gdi, "StartDocW", lambda hdc, info: 7)
+        monkeypatch.setattr(gdi, "StartPage", lambda hdc: 1)
+        monkeypatch.setattr(gdi, "EndPage", lambda hdc: 1)
+        monkeypatch.setattr(gdi, "EndDoc", lambda hdc: 1)
+        monkeypatch.setattr(gdi, "DeleteDC", lambda hdc: None)
+        dimensions = []
+        messages = []
+        recorder = types.SimpleNamespace(
+            info=lambda message, *args: messages.append(message % args),
+            warning=lambda message, *args: messages.append(message % args))
+        monkeypatch.setattr(printer_core, "_logger", recorder)
+
+        def fake_stretch(hdc, x, y, w, h, sx, sy, sw, sh, bits, bmi, usage, rop):
+            header = ctypes.cast(
+                bmi, ctypes.POINTER(printer_core._BITMAPINFOHEADER)).contents
+            dimensions.append((header.biWidth, abs(header.biHeight)))
+            return h
+
+        monkeypatch.setattr(gdi, "StretchDIBits", fake_stretch)
+        doc = fitz.open()
+        doc.new_page(width=72, height=72)  # 1 英寸见方，便于断言实际 DPI。
+        printer = printer_core.GdiPrinter(
+            "SIMULATED", PrinterOptions(dpi=72, print_quality=quality))
+        printer._print_once(doc, [1], "dpi-test", threading.Event())
+        doc.close()
+        assert dimensions == [(expected, expected)]
+        text = "\n".join(messages)
+        assert f"effective_dpi={expected}" in text
+        assert "首页实际渲染" in text
+
+
 class TestValidateSideOrder:
     def test_valid(self):
         validate_side_order([1, 2, 3], 3)
@@ -82,6 +176,28 @@ class TestJobStatusFlags:
         """厂商自定义文本包含 error 子串但不是一个词时，不能误判为任务错误。"""
         flags = _job_status_flags({"Status": None, "pStatus": "terrorlevel warning"})
         assert not (flags & win32print.JOB_STATUS_ERROR)
+
+
+class TestPrepareDib:
+    def test_rgb_is_converted_to_bgr_with_dword_padding(self):
+        import ctypes
+
+        # 3 px/行：RGB 紧密行 9 字节，源和 DIB 都补齐到 12 字节。
+        # 源 padding 故意非零，确保它不会被误当成像素或复制到目标。
+        source = types.SimpleNamespace(
+            width=3, height=2, stride=12,
+            samples=bytes([
+                255, 0, 0,  0, 255, 0,  0, 0, 255,  9, 8, 7,
+                0, 255, 255,  255, 0, 255,  255, 255, 0,  6, 5, 4,
+            ]))
+        pointer, stride, keep = printer_core._prepare_dib(source)
+        actual = ctypes.string_at(pointer, stride * 2)
+        assert stride == 12
+        assert actual == bytes([
+            0, 0, 255,  0, 255, 0,  255, 0, 0,  0, 0, 0,
+            255, 255, 0,  255, 0, 255,  0, 255, 255,  0, 0, 0,
+        ])
+        assert keep  # 调用方必须继续持有底层字节与转换图像。
 
 
 class TestFitRect:

@@ -41,6 +41,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "print_flow": DEFAULT_PRINT_FLOW,
     "copy_exec_on": False,        # 份数>1 时按份逐份执行（每份各翻一次）
     # 图像与质量
+    "print_backend": "gdi",       # gdi / acrobat（Acrobat 原生界面后端）
     "color_mode": "color",        # color/gray/mono
     "ink_saver": False,
     "print_quality": "normal",    # draft/normal/high
@@ -118,6 +119,7 @@ _ENUM_CHOICES = {
     "range_mode": {"all", "current", "custom", "odd", "even", "recent"},
     "collate": {"collate", "uncollated"},
     "color_mode": {"color", "gray", "mono"},
+    "print_backend": {"gdi", "acrobat"},
     "print_quality": {"draft", "normal", "high"},
     "scale_mode": {"shrink", "fit", "actual", "custom", "paper"},
     "page_order": {"row", "column"},
